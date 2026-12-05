@@ -1,4 +1,4 @@
-# Byte-compiled / optimized / DLL files
+﻿# Byte-compiled / optimized / DLL files
 __pycache__/
 *.py[codz]
 *$py.class
@@ -229,7 +229,3 @@ mlruns/
 # Secrets
 .env
 
-# Local assistant files (never commit)
-CLAUDE.md
-CLAUDE.local.md
-.claude/
