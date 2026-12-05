@@ -1,0 +1,1383 @@
+# AeroGuard - project plan and decisions
+**Project:** AeroGuard · Team CoreSix · Deep Learning Multimodal
+**Axis:** Operational Efficiency (operational disruption risk)
+**Duration:** 6 phases — deadline in 6 weeks. Phases are flexible: move on as soon as a phase's exit criteria are met.
+
+> The detailed plan of the project: objective, data, rules, phases and the decisions log (§23). The public-facing presentation is `README.md`. Section numbers are stable: §23 is always the decisions log.
+
+---
+
+## Table of contents
+1. [The objective](#1-the-objective)
+2. [The final product: input → output](#2-the-final-product-input--output)
+3. [The modalities](#3-the-modalities)
+4. [Data sources](#4-data-sources)
+5. [How the data links together](#5-how-the-data-links-together)
+6. [Scope (deadline: 6 weeks)](#6-scope-deadline-6-weeks)
+7. [Tech stack](#7-tech-stack)
+8. [Repository structure](#8-repository-structure)
+9. [Golden rules (non-negotiable)](#9-golden-rules-non-negotiable)
+10. [The plan, phase by phase](#10-the-plan-phase-by-phase)
+11. [Data tricks checklist](#11-data-tricks-checklist)
+12. [Evaluation protocol](#12-evaluation-protocol)
+13. [LLM layer rules](#13-llm-layer-rules)
+14. [MLOps](#14-mlops)
+15. [Questions a strict jury might ask (and answers)](#15-questions-a-strict-jury-might-ask-and-answers)
+16. [Risks and fallbacks](#16-risks-and-fallbacks)
+17. [Priorities: Must / Should / Could](#17-priorities-must--should--could)
+18. [CV lines](#18-cv-lines)
+19. [Glossary](#19-glossary)
+20. [Learning resources](#20-learning-resources)
+21. [Coding rules for this repository](#21-coding-rules-for-this-repository)
+22. [Related work and our contribution](#22-related-work-and-our-contribution)
+23. [Decisions log](#23-decisions-log)
+
+---
+
+## 1. The objective
+
+### In one sentence
+Predict whether a flight will be delayed, and whether that delay will spread to the same aircraft's next flights, by fusing flight records, weather text, radar images and the aircraft's rotation chain, with a plain-language explanation for operations teams.
+
+### Roadmap row
+| Axis | Objective | What it brings | Technologies |
+|---|---|---|---|
+| Operational Efficiency | Multimodal prediction of delays and their propagation | Anticipates a flight's delay and its domino effect on the aircraft's next flights by combining flight data, weather and radar images, with a clear explanation for operations teams | Multimodal deep learning (cross-attention fusion), CNN on radar images, GRU/GNN on aircraft rotations, NLP/LLM (METAR/TAF, explanations), XGBoost (baseline) |
+
+### Why delays spread (the core idea)
+One aircraft flies several legs per day:
+
+```
+MIA → ATL (arrives 30 min late) → ATL → JFK (leaves late) → JFK → BOS (at risk)
+```
+
+A late inbound aircraft makes the next departure late. One delay becomes many. This is **delay propagation**.
+
+### Geographic scope
+- **United States only, domestic flights operated by US airlines** (BTS reporting carriers: Delta, American, United, Southwest, Alaska, JetBlue, Spirit, Frontier, regional partners such as SkyWest; check `Reporting_Airline` for the exact list per year).
+- **Not included:** international flights (even by US airlines) and foreign airlines.
+- Why: the US is the only source found with open, flight-by-flight delays **and** aircraft tail numbers. The method transfers to any airline with its own data (e.g. Tunisair).
+
+### Why it matters
+- Delays cost airlines money (crew, compensation, missed connections, fuel).
+- It fills the **"Operational efficiency"** branch of the group mind map, which had no objective.
+- It connects to the investigation report: failure propagation (Table 7, "Network disruption"), operational consequences, and the need for measured outcomes.
+
+---
+
+## 2. The final product: input → output
+
+### Who uses it
+An airline operations controller.
+
+### Interface
+1. Choose an **airport + date**.
+2. See the list of flights coloured 🟢 on time / 🟠 risk / 🔴 likely large delay.
+3. Click a flight to see the predicted delay, the risk to the aircraft's next flights, and an explanation.
+
+### Model input (for one flight)
+| Input | Example |
+|---|---|
+| Flight info | DL1234, ATL → JFK, scheduled 14:30 local |
+| Previous flight of the same aircraft | MIA → ATL, departed 30 min late |
+| Weather text (METAR/TAF) — **origin and destination** | ATL: "heavy thunderstorm, gusts 28 kt, low clouds"; JFK: TAF valid at arrival time |
+| Radar images — **origin and destination** | crops around ATL and JFK at `T_pred` |
+
+### Model output
+```
+Flight DL1234 (ATL → JFK)
+Predicted departure delay: ~40 min
+P(delay ≥ 15 min): 0.80
+
+Propagation:
+  → Next leg JFK → BOS: high risk (~25 min)
+
+Explanation (LLM):
+  "The aircraft is already running late from Miami and a thunderstorm
+   is forecast over Atlanta at departure time. The next flight to Boston
+   is also likely to be delayed."
+```
+
+### Prediction targets
+1. **Departure delay in minutes** (regression)
+2. **Delayed ≥ 15 min** yes/no (classification)
+3. **Next-leg delay** of the same aircraft (propagation)
+
+### Demo modes
+| Mode | What it shows |
+|---|---|
+| **Replay** | A real stormy day in 2026: the model's predictions next to what actually happened. Proves it works. |
+| **Live** | Today's real weather and radar plus a flight the user types in. Proves it is usable now. |
+
+> Live mode needs the user to type the flight, because free real-time flight schedules and statuses are limited. A real airline would plug in its own feed.
+
+---
+
+## 3. The modalities
+
+| # | Modality | Data type | Source | Encoder |
+|---|---|---|---|---|
+| 1 | Flight records | **Tabular** (numbers + categories) | BTS | MLP / XGBoost |
+| 2 | Weather reports (origin + destination) | **Text** (coded) | METAR / TAF | Small pretrained language model (embeddings) |
+| 3 | Radar crops (origin + destination) | **Image** (spatial; spatio-temporal if several frames) | IEM radar mosaics | CNN (ResNet18); ViT as an optional comparison |
+| 4 | Aircraft rotation | **Sequence / graph** (relational + temporal) | Built from BTS (tail number) | GRU (GNN = stretch goal) |
+
+**Encoders:** one encoder per modality — tabular (MLP or FT-Transformer), text, image, rotation — whose embeddings are fused with cross-attention.
+
+**Core modalities to defend:** tabular + text + image. The rotation chain is the **structural** part of the model.
+
+---
+
+## 4. Data sources
+
+All free. Verify each link works from your network in Phase 1 (setup).
+
+| Dataset | Content | Link | Updated | Main fields |
+|---|---|---|---|---|
+| **BTS On-Time Performance** | One row per US domestic flight | Page: https://www.transtats.bts.gov/Tables.asp?QO_VQ=EFD · Fields: https://transtats.bts.gov/DatabaseInfo.asp?QO_VQ=EFD · Monthly ZIP: `https://transtats.bts.gov/PREZIP/On_Time_Reporting_Carrier_On_Time_Performance_1987_present_{YEAR}_{MONTH}.zip` | Monthly, published a few months later (**not live**) | `FlightDate`, `Reporting_Airline`, `Flight_Number_Reporting_Airline`, `Tail_Number`, `Origin`, `Dest`, `CRSDepTime`, `DepTime`, `CRSArrTime`, `ArrTime`, `DepDelay`, `ArrDelay`, `DepDel15`, `LateAircraftDelay`, `WeatherDelay`, `NASDelay`, `CarrierDelay`, `Cancelled`, `Diverted` |
+| **METAR** (observed weather) | Hourly airport weather reports, raw text | Page: https://mesonet.agron.iastate.edu/request/download.phtml · Script: `https://mesonet.agron.iastate.edu/cgi-bin/request/asos.py?help` | Near real time | station, time (UTC), raw METAR |
+| **TAF** (forecasts) | 24–30 h airport forecasts, raw text, archive since 1996 | Page: https://mesonet.agron.iastate.edu/request/taf.php · Script: https://mesonet.agron.iastate.edu/cgi-bin/request/taf.py?help | ~4 times/day | station, issue time, valid period, raw TAF |
+| **Radar mosaics** | US radar image every 5 min | Docs: https://mesonet.agron.iastate.edu/docs/nexrad_mosaic/ · Archive: `https://mesonet.agron.iastate.edu/archive/data/YYYY/MM/DD/GIS/uscomp/` | Every 5 min | `n0r_YYYYMMDDHHMM.png` / `n0q_...png` + `.wld` (coordinates), UTC, EPSG:4326 |
+| **airportsdata** (Python) | Airport lat/lon + time zone | https://pypi.org/project/airportsdata/ | Static | `iata`, `icao`, `lat`, `lon`, `tz` |
+| *(optional)* FAA registry | Tail number → aircraft model / Mode S code | https://registry.faa.gov/database/ReleasableAircraft.zip | Daily | N-number, model, Mode S hex |
+
+**TranStats reliability:** TranStats has had outages (e.g. a database recovery in June 2026). No evidence of blocking non-US visitors, but **test the download from Tunisia in Phase 1 (setup)**.
+
+**Fallbacks if TranStats is unavailable:**
+- Kaggle 2018–2022: https://www.kaggle.com/datasets/robikscube/flight-delay-dataset-20182022
+- Kaggle 2023: https://www.kaggle.com/datasets/bordanova/2023-us-civil-flights-delay-meteo-and-aircraft
+
+**Known limits:**
+- BTS cause columns are only filled for delays ≥ 15 min.
+- IEM rate limits: about **1 request/second per IP**; a request **without specific stations is capped at 24 hours** of data; since January 2026 a single request is capped at **1,000 station-years**. Always query **station by station**.
+- Radar `n0q` files are ~2–5 MB each; `n0r` ~0.3 MB. **Storage budget: ~120 GB free disk.** Used so far (2026-10-28): **~3.3 GB** (BTS 0.9 + METAR 1.0 + TAF 1.4; no radar yet). Expected at the end: **~34 GB of radar crops (384 px), ~40 GB in total**. `n0q` hourly for Jan 2024 → Oct 2026 (~25,000 images) would take ~45–115 GB as national images, too close to the limit. **Policy: keep `n0q` (high quality) but crop-and-delete:** download a month → cut crops for the needed airports/hours → delete that month's national images (keep **one** month of national images for debugging). Crops keep full native resolution, so quality is unchanged. **Test one day first** (download speed, crop, colour → dBZ).
+- Crop size: **384 px** (384 px × 0.005° ≈ 213 km north–south, ≈ 178 km east–west at ATL (longitude degrees shrink with latitude)); the airport is at pixel **(192, 192)**. Decide once before the full run: you can shrink crops later, never enlarge them without re-downloading. `download_radar` stops if an existing `.npz` holds crops of another size (old files must be deleted, never mixed).
+- Only crop what flights need: the 10 hubs at every hour, and destination airports at the hours used by flights (`T_pred` and the 2 hours before). Crops are cut **in memory while downloading**: national images are never saved (except `keep_national_days` in `config.yaml`), and crops are stored as **one compressed `.npz` per day**, not millions of small PNG files. The US composite covers the **contiguous US only**: Alaska/Hawaii/Puerto Rico destinations have no radar crop (listed in `skipped_airports.txt`; the model must handle a missing image).
+- **Radar crop padding:** a crop that reaches beyond the edge of the national image is filled with **255** there, not 0. In `n0q`, 0 = no echo (no rain), so 0-padding would turn "no data" into "clear sky"; 255 would be 95.0 dBZ (`255 × 0.5 − 32.5`), which never occurs in real weather, so it is reserved for "outside the image". Mask `== 255` before converting to dBZ.
+- **Radar grid check:** `download_radar` reads the day's first available hourly `.wld` (00:00, then 01:00, …) and stops if it differs from `radar.expected_wld` in `config.yaml` (n0q: 0.005° pixels, upper-left −126.0, 50.0; checked on 2024-01-01, 2025-07-15, 2026-10-27). It also stops if a national PNG is not `radar.expected_shape` = 5400 × 12200 pixels (27° / 0.005 × 61° / 0.005). `missing_files.txt` / `skipped_airports.txt` are merged with earlier runs and saved after each day.
+- **Radar resume is incremental:** a day counts as done only if its `.npz` holds **every** crop key needed now (from `radar_needed_hours.parquet`), not counting PNGs listed in `missing_files.txt` (404 on the server) and airports in `skipped_airports.txt`. Otherwise the script fetches only the missing hours and saves the merged `.npz` atomically. Example: 2026-09-01 is first saved with hub hours only; when BTS September is published (rerun `radar_needed_hours`, then `download_radar`), its destination crops are added instead of the day being skipped forever. `radar_needed_hours --month` writes `radar_needed_hours_<YYYY_MM>.parquet`, never the full file (a one-month list would make `download_radar` save near-empty days as finished).
+- Not available for free (do not plan on them): historical FAA ground stops / ground delay programs (public page keeps only ~14 days; full history in FAA ASPM, which requires an FAA account), NOTAM history (no clean free bulk archive), and any open flight-by-flight delay dataset for Tunisia or Europe comparable to BTS.
+- Data is US-only. Say so explicitly; the method is general.
+
+---
+
+### Where the work happens (DuckDB + Databricks)
+- **Raw downloads and the master copy of every table live on the PC** (`data_dir`, Parquet). Nothing is ever only in one tool.
+- **Develop and debug the joins in DuckDB on the PC** (fast, no quota): write each transformation as a SQL file, test it on one month.
+- **Run the real pipeline on Databricks:** upload the Bronze/Silver Parquet files, run the same SQL in Spark SQL, build the **Bronze → Silver → Gold Delta tables** there, and track experiments in **MLflow**. This is genuine project work (notebooks, Delta tables, job runs, MLflow screenshots), not a demo copy.
+- **Export the Gold table back to the PC** as Parquet: it feeds Kaggle training and the demo.
+- **If the Databricks daily quota stops you,** rerun the same SQL in DuckDB from the PC files and continue; nothing is lost.
+- Keep SQL portable: where engines differ (e.g. `ASOF JOIN` in DuckDB vs. `ROW_NUMBER` in Spark), keep both variants side by side and check they give the same row counts.
+
+### How to download (scripts in `src/ingest/`)
+Run from the repo root, inside the virtual environment. All scripts read `config.yaml`, write to `<data_dir>/raw/`, skip files already downloaded (resumable) and print what is missing.
+
+| Order | Command | Output |
+|---|---|---|
+| 1 | `python -m src.ingest.download_bts --start 2025-07 --end 2025-07` (test) then `python -m src.ingest.download_bts` | `raw/bts/bts_YYYY_MM.zip` |
+| 2 | `python -m src.ingest.build_station_list` | `raw/stations.csv` (hubs + all destinations: IATA, ICAO, lat, lon, tz) |
+| 3 | `python -m src.ingest.download_metar --hubs-only` (test) then without the flag | `raw/metar/<IATA>.csv` |
+| 4 | `python -m src.ingest.download_taf --hubs-only` (test) then without the flag | `raw/taf/<ICAO>.csv` |
+| 5 | `python -m src.ingest.download_radar --test-day 2025-07-15` (test: hubs only, national images kept to inspect) | `raw/radar_national/2025/07/15/` + `raw/radar_crops/2025/07/20250715.npz` |
+| 6 | `python -m src.ingest.radar_needed_hours` | `raw/radar_needed_hours.parquet` (hubs every hour + destinations at the hours flights need) |
+| 7 | `python -m src.ingest.download_radar` (full, overnight, resumable; optional `--start/--end YYYY-MM-DD` to download in slices; default end = day after the last BTS month on disk, not today) | `raw/radar_crops/YYYY/MM/YYYYMMDD.npz` — keys `<IATA>_<YYYYMMDDHH>`, 384×384 uint8 raw palette values |
+| 8 | `python -m src.ingest.radar_publish_times` (text listings only, one request per day ≥ 1.2 s apart, ~35 min for the whole period, resumable; optional `--start/--end YYYY-MM-DD`; same default range as `download_radar`) | `raw/radar_publish_times.parquet` — `stamp_utc`, `published_utc` (listed minute in UTC + 59 s), `listing_local`; failed days in `raw/radar_publish_times_failed.txt` |
+
+Notes:
+- METAR station ids on IEM are **not always the IATA code**. Alaska/Hawaii/Puerto Rico/Virgin Islands need the ICAO code (`PANC`, `PHNL`, `TJSJ`; `ANC` returns nothing). Airports whose FAA id differs from the IATA code need the FAA/ICAO id: AZA→IWA, CLD→CRQ, FCA→GPI, HHH→HXD, MQT→SAW, SCE→UNV, YUM→NYL. `download_metar` therefore tries, per station: `weather_station_ids` override (`config.yaml`) → ICAO → FAA id (`airportsdata` `lid`) → IATA, keeps the first id with data, and records it in `raw/metar/_station_ids_used.csv`. TAF uses 4-letter ICAO ids (`KATL`). ICAO codes come from `airportsdata`, never by prefixing `K`.
+- BTS ZIPs may contain a readme next to the CSV: open the `.csv` member explicitly.
+- TAF service parameters (from the IEM form's curl example): `year1, month1, day1, hour1, minute1, year2, …, tz=UTC, fmt=comma`; the script tries `KATL` then `ATL`. Some small airports issue no TAF: that is normal. Stations with no data are listed in `raw/metar/_no_data.txt` and `raw/taf/_no_data.txt`.
+- Radar missing images: `http_get` returns `None` only on a 404 (the image does not exist on the server, so retrying is useless); it is listed in `missing_files.txt` and the day is saved without it. Network/server errors raise after the retries instead: the run stops before that day's `.npz` is written, so the day is redone from scratch on restart.
+
+**Verified during setup (browser tests from Tunisia):** BTS ZIP ✅ (CSV ~26 MB compressed + `readme.html`), METAR ✅, TAF form ✅, radar PNG ✅.
+
+**Raw-data gotchas seen in the files:**
+- **Never open and save BTS CSVs in Excel.** Excel turns `"0659"` into `659` and breaks times. Read with pandas, and read time columns (`CRSDepTime`, `DepTime`, `CRSArrTime`, `ArrTime`, `WheelsOff`, …) **as strings**.
+- `FlightDate` appears as `YYYY-MM-DD` in the data (the readme says `yyyymmdd`): parse explicitly and check.
+- METAR: some reports are corrections (`COR`) → keep the corrected version, drop the original; a trailing `$` means the station needs maintenance (keep, but note it); specials (`SPECI`, e.g. at 20:46) appear between hourly reports.
+- Thunderstorm info can appear in the remarks (`TS`, `CB`, `LTGICCG`, `TSB50`), not only in the main weather group: parse remarks too.
+- TAF files have **one row per forecast group** (`FM`, `TEMPO`, …), not one per TAF; `valid` = issue time, `fx_valid`/`fx_valid_end` = period of that group. KATL shows ~12.6 distinct issue times/day (routine TAFs: 4/day): **check duplicates vs. amendments with `product_id` / `is_amendment`** before choosing "latest TAF issued ≤ `T_pred`". Read `is_amendment` with an **explicit dtype** (pandas reports mixed types).
+- **Airport codes can change over time** (Palm Beach: `PBI` → `DJT` in BTS from Aug 2026, same `AirportID` 14027). Map renamed codes with `airport_aliases` in `config.yaml` (used by `build_station_list`), and in Silver identify airports by the stable BTS `OriginAirportID` / `DestAirportID`, not by the 3-letter code. `radar_needed_hours` applies the same aliases to `Dest`.
+- **IEM can answer with a valid CSV that has only a header line** (unknown station id, no data). Treat it as **missing**, never as a successful download: the scripts do not save it and list the station in `_no_data.txt`.
+- **The Palm Beach rename is handled differently per source on IEM:** the METAR history was **moved** to `DJT` (`PBI`/`KPBI` return nothing, even for 2025); the TAF archive is **split**: `KPBI` until ~2026-07-09, `KDJT` after. `weather_station_ids` in `config.yaml` (`PBI: {metar: [DJT], taf: [KPBI, KDJT]}`) handles it; the two TAF ids are kept as **two raw files** (`KPBI.csv`, `KDJT.csv`) and merged in Silver (dedupe the overlap, keep the original `station` column).
+- **Incomplete weather coverage:** METAR for `WYS` (West Yellowstone, seasonal) starts 2024-04-29; `ROW` (Roswell) ends 2026-10-15 (station outage). **No TAF** for 8 airports: BLV, BQK, GRK, HHH (KHXD), MVY, SHD, VPS, YUM (KNYL), small or military/joint-use fields. The model must handle a missing TAF (like a missing radar crop).
+- **The "Last modified" column of the IEM archive listing is Iowa local time**, not UTC (America/Chicago: CDT = UTC−5 in summer, CST = UTC−6 in winter; to the minute; two formats: `30-Jun-2025 18:58` and `2026-11-24 04:18`). The HTTP `Last-Modified` header is GMT and confirms it: `n0q_202507011700.png` is listed `01-Jul-2025 11:58` and was written at 16:58:23 UTC. Images are written **~1.5 min before their stamp**; a few were (re)generated hours later after an IEM outage (34 hourly images, up to 24 h late). `raw/radar_publish_times.parquet` (`python -m src.ingest.radar_publish_times`) holds the publication time of every image; Gold drops a frame written after `T_pred` − margin.
+- **METAR remark `FIBI`** ("filed but impracticable to transmit"): the report was not transmitted on time (filed later), so its real arrival time is unknown and it may not have existed at `T_pred`. 13,002 readable reports in Silver (7,462 normal + 5,540 IEM backfill copies, 2023-12-30 → 2025-10-17). Kept in Silver; **never used as an input** (Gold skips them like an unreadable report, §23).
+
+## 5. How the data links together
+
+Each source is like a separate notebook. To join two, you need a label present in both: the **key**.
+
+```
+                    ┌──────────────────────────────┐
+                    │   FLIGHT ROW (BTS)            │
+                    │   DL1234 · ATL→JFK · N123DL   │
+                    └──────────────┬───────────────┘
+        ┌──────────────────┬───────┴────────┬────────────────────┐
+        │                  │                │                    │
+ tail no. + UTC time  airport code + time   airport lat/lon + time   (optional) tail number
+        │                  │                │                    │
+        ▼                  ▼                ▼                    ▼
+ previous / next     METAR + TAF       radar crop           FAA registry
+ legs (rotation)     (ATL → KATL)      around ATL           (aircraft type)
+```
+
+| Link | Key | Rule |
+|---|---|---|
+| Flight → rotation | `Tail_Number`, ordered by UTC departure (across dates) | Same aircraft; new chain when the ground time exceeds the threshold chosen from the data (`chain_break_ground_time_hours`) or the link is broken |
+| Flight → METAR | `Origin` → ICAO (`ATL` → `KATL`) + time | **Last report at or before the prediction moment** |
+| Flight → TAF | ICAO + time | **Latest forecast issued at or before the prediction moment**, valid at departure time |
+| Flight → radar (origin) | Origin lat/lon + time | Image at or just before `T_pred`, cropped around the origin |
+| Flight → radar (destination) | Destination lat/lon + time | Image at or just before `T_pred`, cropped around the destination |
+| Flight → destination weather | `Dest` → ICAO + time | Last METAR at or before `T_pred`; latest TAF issued at or before `T_pred`, **valid at scheduled arrival** |
+| **Everything** | — | **All times converted to UTC first** |
+
+**Rotation across midnight:** build chains per `Tail_Number` over **continuous UTC time** (not limited to one `FlightDate`), so late-evening flights and red-eyes stay linked to the next morning's leg when the ground time is short. Long ground times (overnight parking, maintenance, days off schedule) end the chain via the rule below. Useful features: `ground_time_before` (planned buffer), `hours_since_previous_arrival`, `is_first_leg_of_chain`.
+
+**Broken-chain rule:** sort each tail number's legs by UTC departure. A link between two consecutive legs is valid only if (1) `next.Origin == previous.Dest`, (2) next departure is after previous arrival, and (3) the ground time is **below the threshold chosen from the data** (see "Aircraft ground time" below; not a fixed 12 h). Otherwise the chain is **broken** there (international leg missing from BTS, aircraft swap, data error, missing/blank tail number) → start a new chain segment, set `has_previous_leg = False` (previous-leg features empty), and exclude that pair from the next-leg (propagation) target. Log and report the share of broken links (expected small). Tests: `test_broken_chain_detection` (airport mismatch, long ground time, cancelled, diverted, overlapping legs, swap by actual timing).
+
+**Aircraft ground time (overnight, maintenance, swaps):**
+- Aircraft have no "rest days", but they park **overnight** (several hours) and leave service for **maintenance** (light checks often overnight; heavy checks for days or weeks). Airlines also **swap aircraft** when one is late or broken.
+- Consequence: a delay mostly propagates **within the same operating day**; a long overnight stop usually absorbs it.
+- **Choose the "new chain" threshold from the data** (Phase 1, step 1.2): plot the distribution of ground times between consecutive legs of the same tail. Expect two groups: short turnarounds (under ~2 h) and overnight stops (many hours). Put the break threshold between them instead of a fixed 12 h, and document the choice.
+- Chain on tail number + ground-time gap (not only `FlightDate`), so late-evening flights that cross midnight are handled correctly.
+- **Extra checks that use the flight/delay columns themselves:**
+  - **Linking uses scheduled times** (`CRSDepTime`, `CRSArrTime`), which are known in advance, so building the chain itself causes no leakage.
+  - **But the tail number is the aircraft that really flew**, not the one planned at `T_pred`: an aircraft swap decided after `T_pred` shows up as an **overlapping** link (scheduled buffer < 0) or an **airport-mismatch** link. Those details (the break reason of a broken link and its scheduled buffer) are therefore **analysis only** (`aux_prev_break_reason_sched`, `aux_buffer_min_sched`); the inputs only see `broken link`, and `x_buffer_min` exists on valid links only (§23).
+  - **Cancelled leg** (`Cancelled = 1`): the plane did not fly it, so the next leg cannot inherit from it → break the chain at that leg (and never use a cancelled leg as a label).
+  - **Diverted leg** (`Diverted = 1`): the plane ended at another airport → break the chain after it.
+  - **Impossible actual timing** (historical cleaning only): if the next leg's actual departure is before the previous leg's actual arrival plus a minimum turnaround, the airline must have **swapped the aircraft** → break. This uses actual times, so it is used only to clean training/evaluation pairs, never as a model input; mention it in the report.
+  - **Implausibly short scheduled turnaround** (e.g. under ~20 min) or **two legs of the same tail overlapping in time** → data error → break.
+  - **Consistency check (analysis only, never an input):** on valid links, a next leg with `LateAircraftDelay > 0` should usually follow a late previous arrival. Report the share of links that agree; a low share means the chain logic needs fixing.
+- Useful features: scheduled ground time (buffer), leg number of the day, first-flight-of-the-day flag, hours since the aircraft's first departure today.
+- An aircraft missing for days (maintenance) simply starts a new chain when it returns.
+- Note: a missing international round trip (ATL→JFK, [JFK→CDG→JFK missing], JFK→MIA) passes conditions 1 and 2 (same airport, later time); it is caught by **condition 3** because the hidden trip makes the ground time very long. Limitation: a very short missing hop (e.g. a quick cross-border round trip under the threshold) could slip through; this is rare and is mentioned in the report's limitations.
+
+---
+
+## 6. Scope (deadline: 6 weeks)
+
+| Item | Choice |
+|---|---|
+| Airports | 10 hubs: ATL, ORD, DFW, DEN, LAX, JFK, CLT, LAS, PHX, SEA (flights departing from these) |
+| Training | **2024 + 2025** (two full seasonal cycles). See "Why 2024 + 2025" below |
+| Validation | First published months of 2026 (e.g. Jan–Feb) |
+| Test | Remaining published months of 2026 (check BTS availability) |
+| Radar | `n0q`, 1 image/hour, **384×384 crop** (`radar.crop_px` in `config.yaml`; 384 px × 0.005° ≈ 213 km north–south, ≈ 178 km east–west at ATL (longitude degrees shrink with latitude)) per airport, last 3 hourly frames. National images are **not** kept (crop in memory; one debug day kept). Models may downsample crops (e.g. to 128×128) at training time. |
+| Data location | **Outside the repo and outside OneDrive**, e.g. `C:\data\flight-delay\`, read from `config.yaml` (`data_dir`) |
+| Raw files | BTS, METAR, TAF **kept**. Radar national images **deleted after cropping** (one month kept for debugging) |
+| Expected total size | ~40 GB in total (~34 GB of 384 px radar crops + BTS/METAR/TAF) with crop-and-delete (120 GB budget); never keep all national `n0q` images |
+| Prediction moment | **2 hours before scheduled departure** |
+| Graph | Rotation features + GRU; GNN only if time remains |
+| ADS-B | Dropped (the 2024 adsb.lol archive alone is ~1,455 GiB; not needed for the core objective) |
+| Deployment | Streamlit / Hugging Face Spaces; Azure only if time remains |
+
+---
+
+### Why 2024 + 2025 for training
+- **Each season is seen twice.** Delays depend strongly on the season (summer thunderstorms, winter snow, holidays). With one year the model sees each month once; with two it learns what is typical, not what happened once.
+- **More storm days.** Severe-weather days are rare; the radar and text modalities need many examples of them.
+- **The years are similar.** Aeolus statistics: mean departure delay ≈ 12.2 min in 2023 and ≈ 12.6 min in 2024, so recent years behave alike and older data should not confuse the model.
+- **Cost is small:** storage ~40 GB in total with radar crop-and-delete (120 GB budget), radar download about twice as long (overnight), same code.
+
+### How to do it safely
+1. **Download everything from the start** (`period.start: 2024-01-01` is already set in `config.yaml`).
+2. **Develop and debug on 2025 only** (filter dates in notebooks; scripts take `--start/--end` where relevant). Small data = fast bugs fixing.
+3. **Once the pipeline works, include 2024** in the Gold table and in training.
+4. **Experiment (Phase 2):** train on 2025 only vs. 2024–2025 and compare on validation. If two years help → result for the report; if older data hurts → you have shown you checked for drift. Either way it is a point in your favour.
+
+### Role of each period (who uses which data)
+
+| Period | Role | Rule |
+|---|---|---|
+| 2024–2025 | **Training** | Model learns here |
+| Early 2026 (e.g. Jan–Feb) | **Validation** | Tuning, early stopping, model choice |
+| Rest of published 2026 | **Final test** | Touched **once** for the final numbers; never used to tune |
+| 2026, month by month *(stretch)* | **Walk-forward replay** (MLOps demo) | Predict month M with a model trained up to M−1, then add M and retrain → every month is still predicted before it is learned from, so results stay honest |
+| Months published after the project starts | **Monthly ingestion** (CI/CD) | The pipeline picks them up automatically: genuinely unseen data |
+| Today's weather and radar | **Live demo** | No labels needed; flight entered by the user |
+| A stormy 2026 day from the test period | **Replay demo** | Predicted vs. actual, side by side |
+
+## 7. Tech stack
+
+Rule: **every tool must solve a real problem in this project.** No logos for the sake of logos.
+
+### ✅ Core (use these)
+| Need | Tool | Cost | What it adds |
+|---|---|---|---|
+| Language | Python 3.11+ | Free | — |
+| Local exploration and joins | pandas / Polars, **DuckDB**, Parquet | Free | Fast SQL on files, `ASOF`-style joins |
+| Data platform (enterprise-style) | **Databricks Free Edition** (Spark SQL, Delta Lake) | Free forever (daily limits) | Medallion pipeline; Accenture's main data partner |
+| Experiment tracking | **MLflow** (built into Databricks) | Free | Run comparison charts for the ablation |
+| Data-quality checks | **pandera** (or Great Expectations) | Free | Automatic checks: UTC, no future features, no duplicates |
+| Baseline | XGBoost, scikit-learn | Free | — |
+| Deep learning | PyTorch, torchvision (ResNet18), Hugging Face (text embeddings) | Free | — |
+| GPU training | **Kaggle** (main) / Google Colab | Free | Databricks Free Edition has no GPU: prepare data there or in DuckDB, train deep models on Kaggle |
+| Explainability | **SHAP** | Free | "Why" plots per flight |
+| LLM layer | An LLM API with a free tier, or a small open-source model (Hugging Face) | Free / free tier | Fact-checked explanations |
+| API | FastAPI | Free | — |
+| Demo app | **Streamlit + pydeck** | Free | **Interactive US map: flight chains turning red as delays propagate** (the key visual) |
+| Demo hosting | **Hugging Face Spaces** | Free | Public link for CV/LinkedIn |
+| Packaging | Docker | Free | — |
+| CI/CD | **GitHub Actions** | Free (unlimited on public repos) | ✅ CI badge |
+| Code quality | **ruff + pre-commit** | Free | Clean code, badge |
+| Project management | **GitHub Projects** (kanban: Phase 1 … Phase 6) | Free | Visible planning |
+| Diagrams | **Mermaid** (in README) + **Excalidraw** | Free | Architecture visuals |
+| Weather parsing | A METAR parsing library (e.g. `python-metar`) | Free | — |
+| Geo | `airportsdata`, Pillow / NumPy for radar crops | Free | — |
+
+### 👍 Extras (Phases 5–6, only if time allows)
+| Tool | Cost | Use |
+|---|---|---|
+| **Power BI Desktop** | Free | Business dashboard: delays by airport, airline, month, cause (consulting signal) |
+| **Evidently AI** | Free (open source) | Drift reports during the monthly replay |
+| **Azure for Students** (App Service / Container Apps) | $100/year credit, no card | Enterprise-style API deployment |
+| **Codecov** | Free for public repos | Test-coverage badge |
+| **Demo video** (OBS / Loom) | Free | 2-minute video in the README |
+| Weights & Biases | Free personal/academic tier | Alternative to MLflow — pick **one**, not both |
+
+### 🤔 Only with a real reason
+| Tool | Verdict |
+|---|---|
+| Datadog (student pack) | Only if the API is deployed on Azure and you want latency/uptime monitoring |
+| Azure DevOps | Duplicates GitHub Actions — use one |
+| DVC | Data is re-downloadable by script — not needed |
+| Airflow / Prefect | Overkill for one daily job — use GitHub Actions schedule or Databricks jobs |
+
+### ❌ Skip
+| Tool | Why |
+|---|---|
+| Vercel | For websites (Next.js); Streamlit on Hugging Face covers the demo |
+| AWS | No natural role (data comes from BTS/IEM) |
+| DigitalOcean | Student pack offer ended 31 July 2026 |
+| Kubernetes | Far too heavy for one API |
+
+### What recruiters will see
+1. README: badges (CI, license, Python, coverage), Mermaid architecture, results table, demo GIF
+2. Live demo link with the propagation map
+3. 2-minute demo video
+4. Screenshots: MLflow ablation, Databricks pipeline, Power BI dashboard
+5. GitHub Projects board
+
+---
+
+## 8. Repository structure
+
+```
+flight-delay-multimodal/
+├── README.md                  # final project presentation
+├── pyproject.toml / requirements.txt
+├── config.yaml                # data_dir, airports, date ranges, T_pred offset
+├── .env                       # secrets (API keys) — NOT committed
+│
+│   DATA LIVES OUTSIDE THE REPO, at config.data_dir (e.g. C:\data\flight-delay\):
+│   ├── raw/                   # Bronze: downloaded files as-is (bts/, metar/, taf/, stations.csv)
+│   │   ├── radar_publish_times.parquet  # when IEM wrote every n0q image (stamp_utc, published_utc)
+│   │   └── radar_crops/       # one compressed .npz per day: YYYY/MM/YYYYMMDD.npz,
+│   │                          #   keys <IATA>_<YYYYMMDDHH> -> 384x384 uint8 palette values
+│   ├── silver/                # cleaned, UTC, deduplicated, parsed (built by src.transform.build_silver)
+│   │   ├── airports.parquet           # one row per BTS AirportID: codes, tz (airportsdata), station info
+│   │   ├── flights/flights_YYYY_MM.parquet   # every BTS row, UTC times, flags, y_ / aux_ columns
+│   │   ├── metar/<IATA>.parquet       # one report per (station, time), flags + parsed numbers
+│   │   ├── taf/taf_products.parquet   # one kept TAF per (station, issue time)
+│   │   ├── taf/taf_groups.parquet     # groups of the kept TAFs: [g_from, g_until) + parsed numbers
+│   │   ├── taf/_parts/                # per-station parts (resumable), combined into the 2 files above
+│   │   ├── radar/radar_features_YYYY_MM.parquet   # a few numbers per crop key on disk + published_utc of its image
+│   │   └── _logs/<table>_<part>.json  # rows in / out, counts, flags, runtime of every build step
+│   ├── gold/                  # built by src.transform.build_gold (reads Silver only)
+│   │   ├── gold_YYYY_MM.parquet       # one row per HUB DEPARTURE (cancelled / diverted kept,
+│   │   │                              #   label_ok = False); prefixes id_ / x_ (inputs only) /
+│   │   │                              #   ts_ (when each input became known) / y_ / aux_ +
+│   │   │                              #   label_ok / next_label_ok; 165 columns
+│   │   └── _logs/gold_YYYY_MM.json    # rows, match rates and reasons, statuses, step runtimes,
+│   │                                  #   margins and chain threshold used
+│   ├── gold_variants/<NAME>/  # Gold COPIES for checks, same layout as gold/ (months + _logs/):
+│   │                          #   build_gold --chain-hours H --gold-dir NAME (H overrides
+│   │                          #   chain_break_ground_time_hours for that build only; refused for
+│   │                          #   the real gold/ when H differs from config.yaml); read by the
+│   │                          #   training command with --gold-dir NAME. chain_24h = the 4 h vs
+│   │                          #   24 h check (§23). The real gold/ is never touched by them
+│   ├── phase3/                # config phase3_dir (Phase 3; train + validation months only, Phase 4
+│   │                          #   adds the test months once with the same frozen encoders):
+│   │   ├── units/             #   python -m src.models.units: flight_units.parquet (per label_ok
+│   │   │                      #   flight: METAR / TAF / radar unit key of each side, NULL = masked),
+│   │   │                      #   metar_units / taf_units / radar_units.parquet (one row per unit:
+│   │   │                      #   raw + decoded text, used by train / validation), units_log.json;
+│   │   │                      #   python -m src.models.rotation: rotation_legs.parquet (step 3.4:
+│   │   │                      #   per label_ok flight, its earlier legs in the current chain, at
+│   │   │                      #   most 8, oldest first, values as known at T_pred + their ts_;
+│   │   │                      #   one row group per month), rotation_legs_log.json (counts and
+│   │   │                      #   the parity with Gold per month), rotation_legs_parts/ (resume)
+│   │   └── cache/             #   python -m src.models.embed: text/minilm/<metar|taf>_<raw|decoded|
+│   │                          #   raw_stripped>.parquet (text_sha, emb; raw_stripped = raw without
+│   │                          #   station id and times), radar/scale.json (dBZ mean / std of
+│   │                          #   training units), radar/<resnet18|small_cnn|small_cnn_summer|
+│   │                          #   efficientnet_b0|convnext_tiny>/part_YYYY_MM.parquet (unit_key,
+│   │                          #   emb), radar/sample/ and
+│   │                          #   radar/sample_small_cnn_summer/ (uint8 triples of the small-CNN
+│   │                          #   samples), radar/<small_cnn|small_cnn_summer>/encoder.pt +
+│   │                          #   train_log.json; emb = float16 bytes
+│   │   └── test_months/       #   python -m src.models.test_inputs (Phase 4 part 3): the TEST
+│   │                          #   months' units/, cache/ (MiniLM texts, radar encoders of the
+│   │                          #   frozen models, frozen radar scale) and rotation legs, same layout
+│   │                          #   as above, built once with the frozen encoders; parity.json (the
+│   │                          #   part-3 code reproduces the frozen inputs of a validation month),
+│   │                          #   test_inputs_log.json (match rates per month, frozen files
+│   │                          #   unchanged), _parity/ (the rebuilt validation month)
+│   ├── mlruns/                # MLflow tracking (config mlflow_tracking_uri): one run per training
+│   │                          #   command, one nested run per model (src.models.train_baselines);
+│   │                          #   experiment phase3_unimodal: one run per src.models.train_unimodal;
+│   │                          #   experiment phase4_fusion: one run per src.models.fusion;
+│   │                          #   experiment phase4_test: one run per frozen model, tagged test
+│   └── results/               # config results_dir: one folder per run (<run_name>/): metrics.json,
+│                              #   predictions.parquet (evaluation rows), importance.csv, search.csv,
+│                              #   settings.json, inputs.json (inputs, train-only category levels),
+│                              #   models/*.ubj (XGBoost; Phase 4 scores the test months with them);
+│                              #   Phase 3 runs (p3_*): model.pt, settings.json (epochs, curves),
+│                              #   inputs.json (fitted preprocessing), embeddings_<split>.parquet
+│                              #   (tabular MLP and rotation GRU: per-flight embedding, kept for
+│                              #   reference; the fusion retrains both parts end to end);
+│                              #   Phase 4 runs (p4_<arch>[_<modalities>][_drop_<sources>]
+│                              #   [_no_dest]_s<seed>_v2; without _v2 = first version, slots-only
+│                              #   dropout, superseded): metrics.json (+ next-leg scores, gate
+│                              #   weights), predictions (minutes, chance, next-leg minutes),
+│                              #   model.pt, settings.json, inputs.json (fitted tabular and
+│                              #   sequence preprocessing, slots, the inputs a hidden source
+│                              #   overwrites); <run>_outage_radar/ (the run scored with all radar
+│                              #   hidden: metrics, predictions); p4_xgb_embeddings/ (XGBoost + 96
+│                              #   compressed embedding inputs: models/*.ubj, pca.npz, metrics,
+│                              #   predictions); p4_average_xgb_cross_attention_s2026_v2/ (the
+│                              #   equal-weight average: predictions, metrics, source hashes);
+│                              #   phase4_freeze.json (every model the test months will score:
+│                              #   files + SHA-256, thresholds, the production model); _queue/
+│                              #   (state + one log per run of python -m src.models.ablation);
+│                              #   Phase 4 part 3: <run>/test/ (test predictions + metrics at the
+│                              #   frozen thresholds, written once), phase4_validation_rescore.json
+│                              #   (every frozen model re-scored on validation by the test scoring
+│                              #   path), phase4_test_opened.json (the one-time marker, written
+│                              #   before the first test row was read), phase4_test_window.json
+│                              #   (rows, unseen levels), phase4_test_flights.parquet (storm day,
+│                              #   radar gap of every test flight)
+├── notebooks/
+│   ├── 01_explore_bts.ipynb
+│   ├── 02_explore_weather_radar.ipynb
+│   ├── 03_pilot_join.ipynb
+│   ├── 04a_data_quality.ipynb     # reads Silver / Gold only: funnel, season, events, match
+│   │                              #   rates, missing values, drift, leakage demos, WN 418 row
+│   ├── 04_baseline.ipynb          # reads saved results only: models vs simple rules, alerts and
+│   │                              #   cost, calibration, weak spots, importance, settings, summer
+│   ├── 04b_training_period_comparison.ipynb   # 1 y vs 2 y: rule from the learning log,
+│   │                              #   day-block bootstrap, rule applied
+│   ├── 05_unimodal_models.ipynb   # reads saved results only: encoder rule from the learning
+│   │                              #   log (stops without it), inputs, each modality alone on
+│   │                              #   validation + summer window, encoder differences (day-block
+│   │                              #   bootstrap) and the rule applied by code on both windows,
+│   │                              #   curves, storm vs clear days, §8 rotation (GRU vs reference,
+│   │                              #   0 / 1 / 2+ earlier legs, parity with Gold)
+│   ├── 06_fusion_ablation.ipynb   # reads saved results only: fusion rule from the learning log
+│   │                              #   (stops without it); §1 which architecture (3 architectures x
+│   │                              #   3 seeds, the rule applied by code on seed 2026, seed spread,
+│   │                              #   old vs new dropout, radar-outage check, gate weights,
+│   │                              #   curves); §2 which modalities matter (every combination,
+│   │                              #   sources removed, no destination: seed 2026 + 3-seed spread,
+│   │                              #   meaningful differences, storm days); §3 which model goes to
+│   │                              #   production (the rule by code, thresholds, the freeze); §4
+│   │                              #   the frozen models on the test months (opened once: re-score,
+│   │                              #   inputs, every model, production vs XGBoost / fusion,
+│   │                              #   modalities in summer, validation vs test, storm days, radar
+│   │                              #   gap, calibration and cost)
+│   └── 07_error_analysis.ipynb    # reads saved test predictions + Gold test rows only: the three
+│                                  #   models (average, XGBoost, fusion) by storm / clear day, radar
+│                                  #   gap, hub, month, time of day, buffer, previous leg; where
+│                                  #   radar helps; the next leg; the 20 worst flights and their
+│                                  #   reasons; what can be foreseen 2 h before departure
+├── sql/
+│   ├── silver/                # DuckDB SQL, one transformation per file, run by src/transform/silver_*.py:
+│   │                          #   airports.sql, flights.sql, metar_flags.sql, metar_dedupe.sql,
+│   │                          #   taf_products.sql, taf_groups.sql
+│   └── gold/                  # DuckDB SQL run by src/transform/gold.py, in this order:
+│                              #   legs.sql (prev / next leg, link rules, chains), departures.sql
+│                              #   (T_pred, previous-leg status, labels, embargo), chain.sql,
+│                              #   traffic.sql, network.sql, metar.sql (ASOF), taf.sql,
+│                              #   radar_frames.sql, radar_summary.sql, storm_days.sql,
+│                              #   gold.sql (final columns with their prefixes)
+│   └── phase3/                # DuckDB SQL run by src/models/units.py: metar_units.sql (the report
+│                              #   Gold chose), taf_units.sql (groups in force at the target time);
+│                              #   by src/models/rotation.py: rotation_legs.sql (earlier legs of
+│                              #   the chain at T_pred, on top of sql/gold/legs.sql: Gold is not
+│                              #   rebuilt)
+├── src/
+│   ├── ingest/                # download_bts.py, download_metar.py, download_taf.py, download_radar.py,
+│   │                          #   radar_needed_hours.py, radar_publish_times.py (archive listings: image publication times)
+│   ├── transform/             # pure functions: to_utc.py, parse_metar.py, parse_taf.py, crop_radar.py
+│   │                          # file reading: load.py (the only module that reads data_dir)
+│   │                          # Silver: build_silver.py (CLI), silver_io.py (DuckDB/Parquet/logs),
+│   │                          #   silver_airports.py, silver_flights.py, silver_metar.py, silver_taf.py,
+│   │                          #   silver_radar.py, schemas.py (pandera, Silver + Gold)
+│   │                          # Gold: gold.py (pure steps, gold_month), build_gold.py (CLI),
+│   │                          #   quality_report.py (writes docs/data_quality_report.md)
+│   ├── features/              # rotation.py (link rules, status at T_pred), traffic.py
+│   │                          #   (known_late_at), calendar.py (days to holiday); Phase 3:
+│   │                          #   weather_text.py (METAR / TAF decoded sentences), radar_image.py
+│   │                          #   (palette -> dBZ, 255 mask, cap 75, 128 px, frame order)
+│   ├── models/                # Phase 2: data.py (input allowlist FEATURES, locked test split,
+│   │                          #   train-only categories), rules.py (constant, naive upstream),
+│   │                          #   metrics.py (+ day-block bootstrap), boosting.py (XGBoost tasks,
+│   │                          #   search, permutation importance), train_baselines.py (CLI:
+│   │                          #   train_and_evaluate, MLflow, results_dir; --gold-dir NAME reads a
+│   │                          #   Gold copy), tracking.py, report.py (tables / charts of notebooks
+│   │                          #   04 and 04b), chain_check.py (CLI: the 4 h vs 24 h chain check,
+│   │                          #   printed + results_dir/chain_check_4h_vs_24h/comparison.json)
+│   │                          # Phase 3: tabular.py (NaN encoding, train-only categories and
+│   │                          #   scalers), neural.py (one network shape + training loop), units.py
+│   │                          #   (CLI: units of every flight), embed.py (CLI: frozen MiniLM /
+│   │                          #   ResNet18 / small-CNN caches), radar_cnn.py (CLI: small CNN sample
+│   │                          #   + training), train_unimodal.py (CLI: one unimodal model, MLflow
+│   │                          #   phase3_unimodal), report_phase3.py (notebook 05), rotation.py
+│   │                          #   (CLI: the rotation sequences + parity with Gold + SequencePrep;
+│   │                          #   the GRU itself = neural.RotationEncoder)
+│   │                          # Phase 4: fusion.py (CLI: one fusion model; FusionSpec = any
+│   │                          #   subset of tabular / rotation / text / radar + no_destination +
+│   │                          #   drop_sources (a whole source: slots + tabular inputs); late /
+│   │                          #   cross_attention / gated; tabular MLP and GRU trained end to end,
+│   │                          #   frozen text / radar tables gathered per batch, modality dropout
+│   │                          #   of whole sources (slots + tabular inputs at Gold's missing
+│   │                          #   values), three heads; --outage-of RUN --hide radar scores a
+│   │                          #   saved run with a source hidden; MLflow phase4_fusion),
+│   │                          #   ablation.py (CLI: the part-2 runs, one process each, resumable
+│   │                          #   queue), xgb_embeddings.py (CLI: XGBoost + PCA-compressed text /
+│   │                          #   radar embeddings, training matrix in chunks), production.py
+│   │                          #   (CLI: the average, the freeze manifest, verify), report_phase4.py
+│   │                          #   (notebook 06: tables, charts, the architecture and production
+│   │                          #   rules by code)
+│   │                          # Phase 4 parts 3-4 (the ONLY code besides data.py that passes
+│   │                          #   allow_test=True): test_inputs.py (CLI: verify the freeze, parity
+│   │                          #   on a validation month, the test-month inputs into new files,
+│   │                          #   verify again), test_scoring.py (CLI: rescore = every frozen
+│   │                          #   model re-scored on validation and compared with its saved
+│   │                          #   predictions; score = the one-time marker, then every frozen model
+│   │                          #   on the test months at its frozen thresholds), report_errors.py
+│   │                          #   (notebook 07: reads the Gold test rows after the marker, never
+│   │                          #   writes); report_test.py (notebook 06 §4, saved results only)
+│   ├── explain/               # shap_utils.py, llm_briefing.py
+│   └── api/                   # main.py (FastAPI)
+├── app/                       # streamlit_app.py
+├── tests/                     # pytest tests (see section 10)
+├── docs/
+│   ├── project_plan.md        # this plan: objective, rules, phases, decisions log
+│   ├── learning_log.md
+│   ├── data_quality_report.md # GENERATED by python -m src.transform.quality_report
+│   ├── results.md             # model results: validation in Phase 2, the test months once in Phase 4
+│   └── architecture.png
+├── Dockerfile
+└── .github/workflows/ci.yml
+```
+
+---
+
+## 9. Golden rules (non-negotiable)
+
+1. **All timestamps in UTC** before any join.
+2. **No future information.** Every feature must be known at the prediction moment (scheduled departure − 2 h).
+3. **Split by time, never randomly.** Train 2024–2025 → validate early 2026 → test later 2026. (Argued in the group's investigation report, §3.2.4 "Evaluation quality", and confirmed by Aeolus: random splits inflate AUC.)
+4. **Fit preprocessing (scalers, encoders, vocabularies) on training data only.**
+5. **Every join reports its match rate.** No silent drops.
+6. **Every experiment is logged in MLflow** (params, metrics, data version).
+7. **The LLM explains; it never predicts.** Every number it writes must match the model output.
+8. **Report results honestly**, including where the model fails.
+9. **Never commit raw data or secrets** (API keys) to git.
+10. **Never keep code you cannot explain line by line.**
+
+---
+
+## 10. The plan, phase by phase
+
+**Phases, not weeks.** Move to the next phase **as soon as** its exit criteria are met — finishing early is good; never skip exit criteria to go faster. Steps inside a phase are in recommended order.
+
+| Phase | Content | Indicative pace (deadline: 6 weeks) |
+|---|---|---|
+| 1 | Understand and connect the data | ~1 week |
+| 2 | Pipeline and baseline | ~1 week |
+| 3 | One deep model per modality | ~1 week |
+| 4 | Fusion and analysis (heart of the project) | ~1 week — protect this time |
+| 5 | Explanations, LLM and demo | ~1 week |
+| 6 | Finish and present | ~1 week, incl. buffer |
+
+**Time guard:** if the total elapsed time is running far ahead of this pace, cut scope (section 17, Could → Should), never Phase 4.
+
+Each phase has: **Tasks**, **Verify / tests**, **Must NOT happen**, **Check questions**, **Deliverable**.
+Do not move on until you can answer the check questions without notes.
+
+---
+
+### PHASE 1: Understand and connect the data
+
+#### Step 1.1: Setup
+**Tasks**
+- [ ] Get tutor approval for the objective and the "Operational Efficiency" axis
+- [ ] Create GitHub repo with the structure from section 8; add `.gitignore` for `data/`
+- [ ] Create accounts: Databricks Free Edition, Colab or Kaggle, (Azure for Students)
+- [ ] Start `docs/learning_log.md`
+- [ ] Create a **GitHub Projects** board with columns Phase 1 … Phase 6 and the tasks of this plan
+- [ ] Set up **ruff** (config in `pyproject.toml`; pre-commit hooks only if the author installs them manually)
+- [ ] Test that each data link in section 4 opens from your network (**especially TranStats from Tunisia**; switch to the Kaggle fallback if it fails)
+- [ ] Download one BTS month (e.g. July 2025)
+
+#### Step 1.2: Explore flight data (`01_explore_bts.ipynb`)
+**Tasks**
+- [ ] Count flights, airlines, airports
+- [ ] Plot delay distribution (expect a long right tail)
+- [ ] Share of cancelled / diverted flights
+- [ ] Share of missing tail numbers
+- [ ] Delays by hour of day, airport, airline
+- [ ] Share of rows with cause columns filled (should match delays ≥ 15 min)
+- [ ] Follow one aircraft (tail number) through a full day and watch delay accumulate
+
+**Verify**
+- [ ] Row count matches what BTS reports for that month (order of magnitude)
+- [ ] `DepDel15 == (DepDelay >= 15)` for non-cancelled flights
+
+**Check questions**
+- Why do delays grow later in the day?
+- What share of delay minutes is "late aircraft"?
+
+#### Step 1.3: Weather text (`02_explore_weather_radar.ipynb`)
+**Tasks**
+- [ ] Download one day of METAR and TAF for KATL, KJFK, KMIA
+- [ ] Decode 5 METARs by hand, then with a parsing library
+- [ ] Extract: wind speed, gusts, visibility, cloud ceiling, thunderstorm flag, precipitation
+- [ ] Read 3 TAFs; understand `FM`, `TEMPO`, `BECMG`, `AMD`
+- [ ] **Start the radar download script in the background** (`n0q`, 1 image/hour, 2024 → latest 2026, crops only: test day first, then `radar_needed_hours`, then the full run)
+
+**Check questions**
+- What is the difference between METAR and TAF?
+- Why must predictions 2 h ahead use TAF and not a METAR from departure time?
+
+#### Step 1.4: Radar
+**Tasks**
+- [ ] Open one PNG and its `.wld` file
+- [ ] Convert ATL lat/lon to pixel coordinates using the `.wld` values
+- [ ] Crop 384×384 around ATL (already done by `download_radar --test-day`; inspect it: ATL at pixel (192, 192))
+- [ ] Map colours/pixel values to storm intensity (dBZ)
+- [ ] Display a crop during a known storm next to the matching METAR
+
+**Verify**
+- [ ] The airport is at the centre of the crop (plot a marker)
+- [ ] A known storm day shows strong echoes; a clear day shows almost nothing
+
+#### Step 1.5: Pilot join (`03_pilot_join.ipynb`)
+**Tasks**
+- [ ] Convert BTS local times → UTC with `airportsdata` time zones
+- [ ] Handle `2400` and overnight arrivals
+- [ ] For ONE flight: attach previous leg, last METAR before the prediction moment, latest TAF, radar crop
+- [ ] Check every value by hand
+
+**Tests to write** (`tests/test_time.py`, `tests/test_joins.py`)
+- [ ] `test_utc_conversion`: ATL 14:30 local on 15 July = 18:30 UTC
+- [ ] `test_utc_winter`: ATL 14:30 local on 15 January = 19:30 UTC
+- [ ] `test_2400_handling`: `2400` becomes 00:00 the next day
+- [ ] `test_overnight_arrival`: arrival before departure clock time is moved to the next day
+- [ ] `test_metar_not_future`: matched METAR time ≤ prediction moment
+- [ ] `test_taf_not_future`: matched TAF issue time ≤ prediction moment
+
+**Must NOT happen**
+- Weather from after the prediction moment attached to a flight
+- Local and UTC times mixed in the same join
+- A flight matched to another airport's weather
+
+**Check question**
+- List 3 ways a join could silently attach the wrong weather.
+
+#### Step 1.6: Buffer + explain-it test
+
+**Phase 1 exit criteria — move to the next phase as soon as all are true:**
+- [ ] Deliverable done: exploration notebooks + one flight fully joined + passing time tests.
+- [ ] Tests of this phase pass
+- [ ] Check questions answered without notes (explain-it test)
+- [ ] Learning log updated
+
+---
+
+### PHASE 2: Pipeline and baseline
+
+#### Step 2.1: Medallion pipeline (Databricks or DuckDB locally, same logic)
+**Tasks**
+- [ ] **Bronze:** load raw BTS (2025 + 2026 months), METAR, TAF, radar file index
+- [ ] **Silver:** UTC times, ICAO codes, cleaned tail numbers, deduplicated METARs (keep `SPECI`), latest TAF amendments, cancelled/diverted flagged
+- [ ] **Gold:** one row per flight with all features and the radar crop path
+
+**Data-quality checks:** define **pandera** schemas for Silver and Gold (types, allowed ranges, non-null keys, UTC timestamps).
+
+**Tests** (`tests/test_gold.py`)
+- [ ] `test_no_duplicate_flights`: `flight_key` (date | airline | flight number | Origin | Dest | CRSDepTime) is unique
+- [ ] `test_all_features_before_prediction_time`: every feature timestamp ≤ prediction moment
+- [ ] `test_rotation_order`: legs of the same tail are ordered by UTC departure
+- [ ] `test_radar_path_exists`: every referenced crop file exists
+
+**Must NOT happen**
+- Silent row loss in joins (always log counts before/after)
+- Cancelled/diverted flights used as delay labels
+
+#### Step 2.2: Data quality report (`docs/data_quality_report.md`)
+- [ ] Rows per step (Bronze → Silver → Gold)
+- [ ] Match rates: METAR, TAF, radar, previous leg
+- [ ] Rows removed and why
+- [ ] Missing-value table per feature
+
+#### Step 2.3: Prediction moment + features
+**Prediction moment:** `T_pred = scheduled departure (UTC) − 2 h`
+
+**Features**
+- [ ] **Previous leg:** if its actual departure ≤ `T_pred`, use its departure delay; otherwise mark as "not yet departed" and use only scheduled info
+- [ ] **Planned buffer:** scheduled departure − previous leg's scheduled arrival
+- [ ] Number of earlier legs today, cumulative delay known at `T_pred`
+- [ ] Hour, weekday, month, holiday flag
+- [ ] Airport traffic: scheduled departures in that hour
+- [ ] Weather numbers from the last METAR and the TAF valid at departure (**origin**)
+- [ ] Weather numbers from the last METAR and the TAF valid at scheduled arrival (**destination**)
+- [ ] Radar crop paths for origin and destination at `T_pred`
+
+**Must NOT happen (leakage traps)**
+- Using the previous leg's **final arrival delay** if it lands after `T_pred`
+- Using `LateAircraftDelay` / `WeatherDelay` / any cause column **as an input** (they are only known after the flight)
+- Using the flight's own `DepTime`, `ArrTime`, `TaxiOut` as inputs
+
+#### Step 2.4: Baselines (`04_baseline.ipynb`)
+- [ ] Naive baseline: "same delay as known upstream delay at `T_pred`"
+- [ ] XGBoost on tabular + parsed weather features
+- [ ] Time split: train 2024–2025, validate early 2026, test later 2026
+- [ ] Experiment: train on 2025 only vs. 2024–2025 → does more history help, or does older data hurt (drift)? Report it
+  - Same code, **one parameterised function** called twice (no duplicated code)
+  - Visible in `notebooks/04b_training_period_comparison.ipynb`: table + bar chart + 3-line conclusion
+  - Both runs logged in MLflow; result added to `docs/results.md` and the README
+- [ ] Metrics: MAE (minutes), ROC-AUC, precision, recall, F1 for ≥ 15 min
+- [ ] Log in MLflow
+
+**Tests**
+- [ ] `test_split_no_overlap`: max(train date) < min(validation date) < min(test date)
+
+**Check question**
+- Why would a random split give fake good results?
+
+**Phase 2 exit criteria — move to the next phase as soon as all are true:**
+- [ ] Deliverable done: Gold table + data quality report + baseline results.
+- [ ] Tests of this phase pass
+- [ ] Check questions answered without notes (explain-it test)
+- [ ] Learning log updated
+
+> If Phase 2 is taking far longer than planned, cut to 5 airports. Never shorten Phase 4.
+
+---
+
+### PHASE 3: One deep model per modality (`05_unimodal_models.ipynb`)
+
+**How it is built (§23):** frozen encoders; each unit (METAR report, TAF groups in force, radar
+triple) is embedded once and cached (`python -m src.models.units`, then `python -m
+src.models.embed text` / `radar --encoder resnet18`); every model is the same small network
+(`src/models/neural.py`) trained by `python -m src.models.train_unimodal --kind ...` on the
+GPU, so models differ only by their inputs. **Step 0:** the selection rule of the image and
+text encoders is written in `docs/learning_log.md` (heading with "encoder") before any text or
+radar model is trained; the code refuses those runs without it. Text and radar runs also run on
+the summer window of step 2.4 (train 2024-01 → 2025-05, evaluate 2025-06 → 08), which decides
+the weather encoders, with validation as a no-harm check (§23); a run stops if its encoder
+learned from a flight of its evaluation window (`small_cnn_summer` = the small CNN of the
+summer runs, trained without the summer months).
+
+#### Step 3.1: Tabular encoder
+- [x] MLP (or FT-Transformer) on the tabular features → embedding + prediction head
+  (`p3_tabular_mlp`: the 82 inputs; per-flight embeddings saved for Phase 4)
+- [x] Compare with XGBoost (deep tabular models often lose to trees — note it honestly):
+  `docs/results.md` §13 (MAE 15.13 vs 15.21 min, ROC-AUC 0.8168 vs 0.8174, worse on late flights)
+- [x] Missing values need an explicit encoding (XGBoost handles NaN natively, a network does
+  not): NaN in the gust and ceiling inputs means "no gust" / "no ceiling", not "unknown" (list
+  in `inputs.json` of every run, key `nan_means_none`) → a 0/1 "reported" input next to a
+  filled value, never a mean fill; scalers and fill values fitted on training rows only
+  (`src/models/tabular.py`; other NaN → a 0/1 "missing" input + the training median)
+
+#### Step 3.2: Text encoder
+- [x] Convert METAR/TAF to plain sentences ("gusts 28 knots, heavy thunderstorm, ceiling 1,200 ft"):
+  `src/features/weather_text.py` (Silver fields + the weather groups of the text, §23)
+- [x] Encode with a small pretrained sentence-embedding model (frozen first):
+  all-MiniLM-L6-v2, cache `phase3_dir/cache/text/minilm/`
+- [x] Small head → predict delay from text alone (`--kind text`; `docs/results.md` §15)
+- [x] Compare: raw coded text vs. decoded sentences vs. parsed numbers (`--kind weather_numbers`):
+  raw text first beat the decoded sentence, but most of its lead came from the station id and
+  the report times (a no-weather lookup per origin + destination + hour does as well); by the
+  rule's addendum (raw text without station id and times vs decoded) **the decoded sentence
+  stays** (`docs/results.md` §15)
+
+#### Step 3.3: Image encoder
+- [ ] Pretrained ResNet18 on the crops (384×384, may be downsampled to 128×128 for training; frozen first, then fine-tune last block)
+  (frozen ResNet18 cache at 128 px: `python -m src.models.embed radar --encoder resnet18`;
+  fine-tuning = optional step, after the comparison)
+- [x] Two crops per flight (origin + destination) through a **shared** CNN → two embeddings
+  (one encoder for both slots; a side is used only if its 3 frames are "ok", otherwise masked)
+- Candidates in this project: small CNN from scratch (trained on a 100,000-flight sample,
+  `python -m src.models.radar_cnn sample` / `train`; its summer twin `--variant
+  small_cnn_summer`), frozen ResNet18 (default), and, by addendum 2 of the encoder rule, frozen
+  EfficientNet-B0 and ConvNeXt-Tiny (torchvision ImageNet weights; `python -m src.models.embed
+  radar --encoder efficientnet_b0 convnext_tiny`, one reading pass; EfficientNet-B0 computed in
+  float32 because it is unstable in float16 on radar triples, §23). Earthformer-SEVIR = Could
+  item, after steps 3.1–3.5
+- [x] **Image-encoder comparison** (image-only model, same crops, same split, same epochs, chosen by the encoder rule: **summer window**, validation as a no-harm check, §23):
+
+  | Candidate | Why |
+  |---|---|
+  | Small CNN from scratch (3–4 conv layers) | Reference: radar maps are not natural photos, ImageNet pretraining may help less |
+  | **ResNet18** (pretrained) | Default starting point |
+  | EfficientNet-B0 (pretrained) | Similar size, often more accurate |
+  | ConvNeXt-Tiny (pretrained) | Modern CNN, heavier |
+  | *(Optional)* small ViT | Only if time; needs more data |
+
+  - Max 3–4 candidates (time budget: about 2 days)
+  - Input trick: radar intensity is 1 channel → stack the **last 3 hourly frames as 3 channels** (time-as-channels), which fits pretrained 3-channel models
+  - Log each run in MLflow (metrics, params, training time, model size)
+  - The **winner** goes into the fusion model; the comparison table goes in `docs/results.md`
+  - Result: frozen ResNet18 stays. Small CNN − ResNet18 summer MAE +0.071 [+0.008, +0.132];
+    addendum 2: EfficientNet-B0 +0.431 [+0.338, +0.529] (and harm on validation, +0.107),
+    ConvNeXt-Tiny +0.069 [+0.010, +0.132] (same ROC-AUC as ResNet18 within luck). No image
+    challenger passes (`docs/results.md` §15)
+- [ ] Optional: stack the last 3 hourly frames (spatio-temporal)
+- [x] Predict delay from radar alone (`docs/results.md` §15)
+
+#### Step 3.4: Rotation model (only after steps 3.1–3.3)
+- [x] Sequence of the aircraft's earlier legs (delay known at `T_pred`, buffer, airports): the
+  legs of the current chain (schedule rules, 4 h, never across a broken link), at most the last
+  8, oldest first; per leg the status at `T_pred`, departure delay if left by `T_pred`, arrival
+  delay if arrived by `T_pred` (NULL + flag otherwise), known minimum delay, scheduled ground
+  time before the next leg, scheduled duration, hours between its scheduled departure and
+  `T_pred`, origin and destination; same rules as `previous_leg_status_at_t_pred` /
+  `known_delay_at`. **`sql/phase3/rotation_legs.sql`, not `sql/gold/`: Gold is not rebuilt**;
+  it runs on the output of `sql/gold/legs.sql` itself (`python -m src.models.rotation`, Silver
+  flights of M-1, M, M+1, the test months never opened) → `phase3_dir/units/
+  rotation_legs.parquet`; pandera schema (every `ts_` <= `T_pred`, values allowed per status,
+  ground times of valid links only) + parity with Gold on every flight (newest earlier leg =
+  Gold's previous leg: key, status, delays, buffer; length = min(`x_chain_leg_number` − 1, 8))
+  + hand-made and data tests (`tests/test_rotation.py`); `docs/results.md` §16
+- [x] GRU → embedding → prediction (`--kind rotation`, reference `--kind rotation_numbers`,
+  validation only; per-flight embedding saved for Phase 4; `docs/results.md` §16)
+- [ ] *(Stretch)* GNN over rotation graph with PyTorch Geometric
+
+#### Step 3.5: Compare in MLflow
+
+**Verify**
+- [ ] Each unimodal model beats a trivial "predict the mean" baseline (steps 3.1–3.3: every
+  model in summer; in winter every model except the radar-numbers reference, which is level
+  with the constant (18.41 vs 18.42 min), not better, and EfficientNet-B0, which is worse
+  (18.47); `docs/results.md` §15; the GRU is still
+  to come). Caveat: text and radar models may also recognise the airport (the station id in
+  raw text; fixed ground clutter / terrain patterns in radar images), not only the weather
+- [ ] Training and validation curves look sane (no explosion, no perfect score)
+
+**Must NOT happen**
+- Suspiciously perfect scores (almost always leakage; go back to the Phase 2 tests)
+- Normalisation statistics computed on validation/test data
+
+**Check question**
+- Which modality alone is strongest, and why?
+
+**Phase 3 exit criteria — move to the next phase as soon as all are true:**
+- [ ] Deliverable done: one score per modality, all logged.
+- [ ] Tests of this phase pass
+- [ ] Check questions answered without notes (explain-it test)
+- [ ] Learning log updated
+
+---
+
+### PHASE 4: Fusion and analysis (`06_fusion_ablation.ipynb`, `07_error_analysis.ipynb`)
+
+**Four parts, in order.** Every choice is made on validation and frozen before the test months
+are opened, once (rule written first: `docs/learning_log.md`, heading with "fusion" and "rule";
+the fusion code refuses to run without it).
+
+| Part | Content | Data |
+|---|---|---|
+| 1 | Fusion code (`src/models/fusion.py`); three architectures (late, cross-attention, gated) × seeds 2026 / 2027 / 2028; the architecture part of the rule applied by code (steps 4.1–4.2) | validation |
+| 2 | With the chosen architecture (cross-attention), seeds 2026–2028: the 15 modality combinations, the run without destination weather and three whole-source removals (no radar source, no text source, no weather at all) (reported, never used to choose; `python -m src.models.ablation`, a resumable queue); XGBoost with the text and radar embeddings added as compressed features; the equal-weight average of XGBoost and the fusion; the production-model part of the rule (step 4.3 on validation) | validation |
+| 3 | Freeze every choice; open the test months once; score every model with the thresholds chosen on validation; the ablation table on the test months (step 4.3). Done 2026-12-01 | test, once |
+| 4 | Error analysis (step 4.4, notebook 07; done 2026-12-01); Phase 4 exit criteria | test |
+
+**How the fusion is built (part 1, §23):** the tabular MLP (TabularPrep, the 82 inputs) and the
+rotation GRU are trained together with the fusion head, end to end (their saved Phase 3
+embeddings are never fused: they were trained on the same flights' labels); text (4 slots:
+origin / destination METAR and TAF, decoded sentences, frozen MiniLM) and radar (2 slots,
+frozen ResNet18) are frozen embeddings with a small trainable projection; a missing slot is
+masked. Embedding tables stay one row per unit, gathered per batch (never a per-flight copy).
+Modality dropout in training only: a whole source is hidden with probability 0.15 per flight
+(fixed), each on its own draw, as in a real outage: the radar block (the 2 radar slots + every
+tabular radar input) and the text block (the 4 text slots + every tabular METAR and TAF input);
+hidden inputs take Gold's missing values, encoded by the fitted TabularPrep (§23). Heads: minutes (L1), late ≥ 15 min (BCE), next-leg minutes
+(L1 on `next_label_ok` rows only). Any subset of the 4 modalities is one argument
+(`--modalities`), plus `--no-destination` (every `x_d_` input and the destination slots)
+and `--drop-source radar|text` (a whole source: its slots AND its tabular inputs; leaving
+out a modality alone removes the slots only, the parsed numbers stay among the tabular
+inputs).
+
+#### Step 4.1: Late fusion (part 1)
+- [x] Combine the modality embeddings (concatenation + MLP): `--arch late`, the default of the
+  rule (`docs/results.md` §17; replaced by cross-attention under the rule, step 4.2)
+
+#### Step 4.2: Cross-attention fusion (part 1)
+- [x] Each modality = token(s); a small transformer/cross-attention block lets them interact:
+  `--arch cross_attention` (one token per slot + a learned summary token, 2 transformer layers,
+  missing slots masked out of the attention); a third challenger, `--arch gated` (a learned
+  weight per modality and flight; average weights saved)
+- [x] Multi-task heads: delay minutes, P(≥15 min), next-leg delay
+- [x] Architecture chosen by the written rule on seed 2026, seeds 2027 / 2028 reported
+  (`docs/results.md` §17, notebook 06 §1): **cross-attention** (with the whole-source dropout;
+  narrow: −0.029 min [−0.056, −0.001]); a radar-outage check on validation (`--outage-of RUN
+  --hide radar`: all radar hidden on every flight, nothing retrained) shows no loss
+
+#### Step 4.3: Ablation table (parts 2 and 3)
+Fill this table in `docs/results.md`:
+
+| Model | MAE (min) | ROC-AUC | Recall@15 | Precision@15 | Calibration (ECE) | Storm-day MAE | Expected cost |
+|---|---|---|---|---|---|---|---|
+| Naive | | | | | | | |
+| XGBoost (tabular + parsed weather) | | | | | | | |
+| Fusion: all modalities | | | | | | | |
+| Fusion: without text | | | | | | | |
+| Fusion: without radar | | | | | | | |
+| Fusion: without destination inputs | | | | | | | |
+| Fusion: without rotation | | | | | | | |
+| Fusion: tabular only | | | | | | | |
+
+Validation part (part 2, done): every row above plus the other combinations, three
+whole-source removals and the production challengers, at seeds 2026–2028, in
+`docs/results.md` §18 and notebook 06 §2–§3 (`python -m src.models.ablation`, `python -m
+src.models.xgb_embeddings`, `python -m src.models.production average`). By the production part
+of the rule, **the equal-weight average of XGBoost and the cross-attention fusion** is the
+production model; every model, file and threshold the test will use is frozen in
+`results_dir/phase4_freeze.json` (`python -m src.models.production freeze` / `verify`).
+
+Test part (part 3, done on 2026-12-01, opened once): `python -m src.models.test_inputs` (the
+freeze verifies; the part-3 code rebuilds the last validation month's inputs identically; the
+test-month units, text and radar caches and rotation legs are built with the frozen encoders into
+`<phase3_dir>/test_months/`; the freeze verifies again), `python -m src.models.test_scoring
+rescore` (every frozen model re-scored on validation by the test scoring code: 81 of 81
+bit-identical), `python -m src.models.test_scoring score` (the one-time marker, then all 81
+frozen models on the test months at their frozen thresholds). The table above, filled for every
+model, is in `docs/results.md` §19 and notebook 06 §4: the production average reaches a test MAE
+of 17.263 min vs 17.563 for XGBoost (−0.300 [−0.313, −0.288]), ROC-AUC 0.8450 vs 0.8422.
+
+#### Step 4.4: Error analysis (part 4)
+Done 2026-12-01 (`notebooks/07_error_analysis.ipynb`, `src/models/report_errors.py`,
+`docs/results.md` §20): the production average, XGBoost and the fusion, MAE and ROC-AUC per
+group, the average − XGBoost MAE difference with a day-block interval in each group; read-only
+(saved test predictions + Gold test rows after the one-time marker; nothing scored or chosen).
+- [x] Storm days vs. clear days (+ the April 2026 radar gap)
+- [x] Hubs vs. each other (+ months)
+- [x] Morning vs. evening (morning / midday / evening, local time)
+- [x] Short vs. long buffers (+ no valid previous leg, and the previous leg's status at `T_pred`)
+- [x] Worst 20 predictions: look at them one by one and explain why (a reason per flight from the
+  data: delay known at `T_pred`, aircraft-swap pattern, event day, BTS cause columns as analysis
+  only; + what is foreseeable 2 h ahead for delays over 3 h)
+- [x] Where radar helps (the check question): storm days, storm-day afternoons, strong echoes at
+  `T_pred`, the radar gap; + the next leg by chain position and known delay
+
+**Verify**
+- [x] Every number in the table comes from the **test** period (1,181,748 flights, 184 days)
+- [x] The same test set is used for every row (every model scored on the same flights, at once)
+
+**Must NOT happen**
+- Choosing the best model by looking at the test set (use validation)
+- Hiding a result where fusion does not beat XGBoost; analyse it instead
+
+**Check question**
+- If radar adds little on average, where does it help and why?
+
+**Phase 4 exit criteria — move to the next phase as soon as all are true:**
+- [x] Deliverable done: results table + honest conclusions. **This is the heart of the project.**
+  (`docs/results.md` §17–§20, notebooks 06 and 07)
+- [x] Tests of this phase pass
+- [ ] Check questions answered without notes (explain-it test)
+- [ ] Learning log updated
+
+---
+
+### PHASE 5: Explanations, LLM and demo
+
+#### Step 5.1: SHAP
+- [ ] SHAP on XGBoost: global importance + per-flight top reasons
+
+#### Step 5.2: LLM briefing (see section 13)
+- [ ] Input: prediction, top reasons, decoded weather text
+- [ ] Output: 2–4 sentence briefing
+- [ ] Automatic check that every number in the text matches the model output
+
+**Tests**
+- [ ] `test_llm_numbers_match`: numbers in the briefing equal the prediction (± rounding)
+
+#### Step 5.3: API (`src/api/main.py`)
+- [ ] `POST /predict` → delay, probability, next-leg risk, explanation
+- [ ] Input validation (airport code exists, time format)
+
+**Tests**
+- [ ] `test_api_predict`: returns 200 and the expected fields
+
+#### Step 5.4: Streamlit demo (`app/streamlit_app.py`)
+- [ ] **Replay mode:** pick a stormy 2026 day → predicted vs. actual
+- [ ] **Live mode:** fetch today's METAR/TAF/radar; user types the flight
+- [ ] Colour-coded flight list + detail view + explanation
+- [ ] **pydeck map:** airports + flight legs; the selected aircraft's chain coloured by predicted delay (green → red)
+
+#### Step 5.5: Docker + CI
+- [ ] `Dockerfile` for API + app
+- [ ] `.github/workflows/ci.yml` runs `ruff` + `pytest` on every push
+- [ ] README badges: CI status, license, Python version (+ Codecov if used)
+
+**Phase 5 exit criteria — move to the next phase as soon as all are true:**
+- [ ] Deliverable done: working demo + passing CI.
+- [ ] Tests of this phase pass
+- [ ] Check questions answered without notes (explain-it test)
+- [ ] Learning log updated
+
+---
+
+### PHASE 6: Finish and present
+
+#### Step 6.1: Deploy
+- [ ] Hugging Face Spaces (simplest) or Azure for Students
+- [ ] *(Stretch)* monthly replay: feed 2026 month by month, retrain, champion vs. challenger, plot performance
+- [ ] *(Extra)* **Evidently** drift report for the replay
+- [ ] *(Extra)* **Power BI** dashboard (delays by airport, airline, month, cause); screenshot in README
+
+#### Step 6.2: Documentation
+- [ ] `README.md`: problem, architecture diagram, data sources, how to run, results table, limitations
+- [ ] Report section for the group deliverable
+- [ ] `docs/cloud_architecture.md`: short note (1 page + diagram) on how the system would run in production in the cloud — scheduled ingestion, Delta tables, model registry, containerised API, monitoring, monthly retraining
+
+#### Step 6.3: Pitch
+- [ ] 2-minute pitch: problem → data → model → results → demo → limits
+- [ ] Record a 2-minute **demo video** (OBS / Loom) and add a GIF of the map to the README
+- [ ] **LinkedIn post**: problem → approach → one key result → demo video/GIF → GitHub link (only once the repo is public)
+- [ ] Architecture diagram (Mermaid in README + Excalidraw export in `docs/`)
+- [ ] Rehearse the demo twice
+
+#### Step 6.4: Buffer
+Keep these days free. Something will break.
+
+**Final test:** explain the whole project, every step, without notes.
+
+---
+
+## 11. Data tricks checklist
+
+**Time**
+- [ ] Everything in UTC; summer/winter time handled
+- [ ] `2400` and overnight flights handled
+- [ ] Features only from before `T_pred`
+- [ ] Previous-leg info limited to what is known at `T_pred`
+
+**Joins**
+- [ ] Last METAR at or before `T_pred` (never after)
+- [ ] Latest TAF issued at or before `T_pred`, valid at departure
+- [ ] Match rates measured and reported
+- [ ] Missing tail numbers, duplicates, cancellations handled
+- [ ] `SPECI` (special) METARs kept; true duplicates removed
+
+**Model training**
+- [ ] Time split, never random
+- [ ] Preprocessing fitted on training data only
+- [ ] Extreme delays handled (log transform or capping for regression)
+- [ ] Class imbalance handled (class weights, right metrics; not plain accuracy)
+- [ ] Cause columns never used as inputs
+
+**Honesty**
+- [ ] Each modality's contribution measured (ablation)
+- [ ] Failures reported
+
+---
+
+## 12. Evaluation protocol
+
+| Item | Choice |
+|---|---|
+| Split | Train 2024–2025 · Validate early 2026 · Test later 2026 |
+| Regression metric | MAE (minutes); also report on storm days |
+| Classification metrics (≥ 15 min) | ROC-AUC, precision, recall, F1, calibration curve |
+| Propagation metric | MAE on next-leg delay |
+| **Cost-style metric** | Expected operational cost of the model's alerts: missed delays × cost of an unanticipated delay + false alarms × cost of an unnecessary action. Cost values live in `config.yaml` (`cost_missed_delay`, `cost_false_alarm`) and are **stated assumptions with a cited source or a sensitivity analysis** — never presented as real airline figures |
+| Baselines | Naive upstream delay; XGBoost |
+| Model selection | On validation only |
+| Ablation | Remove one modality at a time (section 10, Phase 4) |
+| Error analysis | Storm/clear, hub, time of day, buffer length, worst 20 cases |
+
+> Accuracy alone is misleading: most flights are on time, so a model that always says "on time" looks accurate. Always report precision and recall.
+
+---
+
+## 13. LLM layer rules
+
+**Role:** turn the model's prediction into a short, clear explanation. **Never** let the LLM make the prediction.
+
+**Input given to the LLM (structured only)**
+```json
+{
+  "flight": "DL1234 ATL-JFK",
+  "predicted_delay_min": 40,
+  "p_delay_15": 0.80,
+  "next_leg": {"route": "JFK-BOS", "predicted_delay_min": 25},
+  "top_reasons": ["inbound aircraft 30 min late", "thunderstorm forecast at departure", "evening peak traffic"],
+  "weather_text": "heavy thunderstorm, gusts 28 knots, ceiling 1,200 ft"
+}
+```
+
+**Rules**
+- Use only the given facts; no outside claims
+- 2–4 sentences, plain language
+- Every number must match the input (automatic test)
+- If confidence is low, say so
+
+**Also usable as the text encoder:** decode METAR/TAF into sentences, then embed (Phase 3).
+
+---
+
+## 14. MLOps
+
+| Piece | Minimum (Must) | Better (Should/Could) |
+|---|---|---|
+| Tracking | MLflow for every run | Model registry with versions |
+| Tests | pytest for time, joins, leakage, API | Data validation suite |
+| CI | GitHub Actions runs tests on push | Lint + small training smoke test |
+| Packaging | Dockerfile | Separate API / app images |
+| Deployment | Hugging Face Spaces | Azure for Students |
+| Data refresh | Daily METAR/TAF/radar ingestion script | Monthly BTS retraining, champion vs. challenger, replayed over 2026 |
+
+> Honest limit: BTS labels arrive monthly with a lag, so retraining can only be monthly, not daily.
+
+---
+
+## 15. Questions a strict jury might ask (and answers)
+
+### Weak point 1: "METAR is not real text; you can parse it into numbers."
+**Answer:** It is coded text, so we tested both. We compare (a) hand-parsed numeric features, (b) raw coded text embeddings, and (c) decoded plain-language sentence embeddings. The result shows whether a language-model representation adds value, which justifies how we treat this modality either way.
+
+### Weak point 2: "The rotation chain comes from the same flight table; it is not a separate source."
+**Answer:** Correct: it is a different **view** (relational/temporal) of the same data, not a separate sensor. We present tabular + text + image as the three core modalities, and the rotation chain as the structural component that models propagation. Its contribution is measured separately in the ablation.
+
+### Other likely questions
+| Question | Answer |
+|---|---|
+| "Does fusion beat XGBoost?" | Show the ablation table. If not overall, show where it helps (e.g. storm days) and explain why. |
+| "How do you know there is no leakage?" | Time split, `T_pred` rule, cause columns excluded, and automated tests (section 10). |
+| "Why US data, not Tunisia?" | It is the only open, flight-level delay dataset with tail numbers. The method transfers to any airline with its own data. |
+| "Why is this aviation *risk* prevention?" | It addresses **operational disruption risk** and the propagation chain identified in the investigation (Table 7, "Network disruption"). |
+| "Hasn't this been done (Aeolus, NeurIPS 2025)?" | Aeolus provides tabular + flight-chain + graph data with hourly weather numbers, and builds chains from flight numbers. We add radar images and METAR/TAF text through a language model, build chains from real tail numbers, use a strict prediction moment with forecasts, and deliver an explainable, deployed system (see section 22). |
+| "Can it run live?" | Weather and radar are live; flight labels are monthly. Live mode uses today's weather with a user-entered flight; replay mode proves accuracy. |
+| "Why an LLM?" | To make predictions understandable for operations staff; it never predicts, and its numbers are checked automatically. |
+
+---
+
+## 16. Risks and fallbacks
+
+| Risk | Sign | Fallback |
+|---|---|---|
+| TranStats unreachable | Download fails during setup | Kaggle mirrors (section 4) |
+| Pipeline too slow | Phase 2 much longer than planned | Cut to 5 airports |
+| Radar download too slow | Not finished when Phase 3 starts | Fewer hours (e.g. every 2 h) or fewer months |
+| Radar adds nothing | Ablation shows ~0 gain | Report it honestly; focus on storm-day analysis and rotation |
+| Fusion worse than XGBoost | Phase 4 table | Analyse why; keep XGBoost as production model, fusion as research result |
+| Free GPU limits | Colab disconnects | Smaller crops, frozen encoders, Kaggle GPU |
+| LLM hallucination | Numbers mismatch | Template-based fallback text |
+| Time pressure | Behind schedule | Drop Could → Should items, never Must items |
+
+---
+
+## 17. Priorities: Must / Should / Could
+
+**Must**
+- [ ] Clean joined Gold dataset
+- [ ] XGBoost baseline
+- [ ] Multimodal fusion model + ablation table
+- [ ] LLM explanation
+- [ ] Demo (replay + live)
+- [ ] README + report
+
+**Should**
+- [ ] Cross-attention fusion
+- [ ] Destination weather + radar
+- [ ] Cost-style metric
+- [ ] Cloud architecture note
+- [ ] Demo video + LinkedIn post
+- [ ] SHAP
+- [ ] GitHub Actions CI
+- [ ] Docker
+
+**Could**
+- [ ] GNN on rotations
+- [ ] Azure deployment
+- [ ] Monthly retraining replay
+- [ ] Databricks certification (Data Engineer Associate)
+
+---
+
+## 18. CV lines
+
+> *Built a multimodal deep-learning system (flight records, weather text, radar imagery, aircraft-rotation sequences) predicting flight delays and their propagation; cross-attention fusion improved MAE by X% over an XGBoost baseline on 2026 test data; LLM-generated operational briefings with automated factual checks.*
+
+> *Designed a multi-source data pipeline on Databricks (Spark SQL, Delta Lake, medallion architecture) with leakage-safe temporal joins and automated data-quality tests.*
+
+> *Deployed the model as a FastAPI service with a Streamlit demo, Docker, MLflow tracking and CI/CD on GitHub Actions.*
+
+(Replace X with your real result.)
+
+---
+
+## 19. Glossary
+
+| Term | Meaning |
+|---|---|
+| **ATC** | Air Traffic Control (not used in this objective; the previous objective) |
+| **BTS** | US Bureau of Transportation Statistics |
+| **Tail number** | The aircraft's registration, e.g. N123DL |
+| **Rotation** | The chain of flights one aircraft flies in a day |
+| **Turnaround / buffer** | Time on the ground between two legs |
+| **Propagation** | A delay passing from one flight to the next |
+| **METAR** | Routine airport weather observation (coded text) |
+| **TAF** | Airport weather forecast (coded text) |
+| **SPECI** | Special METAR issued when weather changes fast |
+| **dBZ** | Radar reflectivity; higher = stronger precipitation/storm |
+| **UTC** | Universal time used for all joins |
+| **`T_pred`** | Prediction moment = scheduled departure − 2 h |
+| **Leakage** | Using information not available at prediction time |
+| **Ablation** | Removing one part to measure its contribution |
+| **Medallion** | Bronze (raw) → Silver (clean) → Gold (ready for ML) |
+| **MAE** | Mean absolute error, in minutes |
+| **ROC-AUC** | How well the model ranks delayed vs. on-time flights |
+
+---
+
+## 20. Learning resources
+
+- **Databricks Academy**: free self-paced courses (Spark SQL, Delta Lake, MLflow)
+- **Hugging Face course**: transformers and text embeddings
+- **PyTorch tutorials / fast.ai**: CNNs and transfer learning
+- **PyTorch Geometric docs**: GNN basics (stretch goal)
+- **SHAP docs**: explainability
+- **FastAPI and Streamlit docs**: API and demo
+
+---
+
+## 21. Coding rules for this repository
+
+1. Follow the **Golden rules** (section 9) in all code; no shortcut that breaks them.
+2. Convert every timestamp to **UTC** before any join; use `airportsdata` time zones.
+3. Never use BTS cause columns (`LateAircraftDelay`, `WeatherDelay`, `NASDelay`, `CarrierDelay`, `SecurityDelay`) or the flight's own actual times (`DepTime`, `ArrTime`, `TaxiOut`, `WheelsOff`, ...) as model inputs.
+4. All features must be timestamped ≤ `T_pred` (scheduled departure − 2 h).
+5. Use **time-based splits only** (train 2024–2025, validate early 2026, test later 2026).
+6. Log every training run to **MLflow**.
+7. Every join function must log row counts before/after and the match rate.
+8. Write **pytest** tests for each new transformation (time, joins, leakage, API).
+9. Keep raw data out of git; **never write data inside the repo**. Read `data_dir` and all paths from `config.yaml`.
+10. Respect IEM rate limits (≤ 1 request/second, station by station).
+11. Prefer small, readable functions with docstrings; explain non-obvious code in comments, because the author must be able to explain every line.
+12. Every script takes parameters (dates, airports) so the same code runs on a small sample and on the full scope.
+13. Apply the broken-chain rule (section 5) when building rotations.
+
+---
+
+## 22. Related work and our contribution
+
+### Closest existing work
+| Work | What it does | What it lacks (vs. this project) |
+|---|---|---|
+| **Aeolus** (Xu et al., NeurIPS 2025 Datasets & Benchmarks) — https://arxiv.org/abs/2510.26616 · https://github.com/Flnny/Delay-data | BTS 2016–2024 + Meteostat hourly weather; three modalities: tabular, flight chains, flight network graph; temporal splits; tabular, sequence and graph baselines | No radar images; no METAR/TAF text; chains grouped by airline + flight number + date (not tail number); no explicit operational prediction moment; no LLM explanations; no deployed product |
+| **Padova student project** — https://github.com/kevinbrugnera/Flight-Delay-Forecasting | Tabular + flight-chain LSTM+MLP fusion on Aeolus | Same gaps as above |
+| Many GitHub BTS + METAR projects | Classic ML (Random Forest, LightGBM, XGBoost) on tabular + parsed weather | Not multimodal deep learning; usually no propagation modelling |
+
+### Useful findings to cite
+- Aeolus reports modest AUC for tabular models (< 0.63) due to class imbalance: expect difficulty, do not panic.
+- Aeolus shows random splits inflate AUC by ~0.057 on average vs. temporal splits: supports Golden rule 3.
+
+### Our contribution (one paragraph for the report)
+> Aeolus (NeurIPS 2025) introduced tabular, flight-chain and graph modalities for delay prediction, using hourly weather numbers and chains built from flight numbers. We add two perceptual modalities — radar imagery (CNN) and METAR/TAF weather text (language-model embeddings) — build rotations from real aircraft tail numbers, enforce a strict operational prediction moment using forecasts rather than observations, measure each modality's contribution through ablation, and deliver predictions with fact-checked LLM explanations in a deployed product.
+
+**Never claim** to be "the first" delay-propagation model.
+
+---
+
+## 23. Decisions log
+
+| Date | Decision | Reason |
+|---|---|---|
+| 2026-10 | Objective changed from ATC readback/hearback error detection to multimodal delay propagation | No public labelled readback/hearback error data; delay data is open, large and linkable |
+| 2026-10 | Axis: Operational Efficiency (operational disruption risk) | Fills the empty "Operational efficiency" branch of the mind map; links to Table 7 "Network disruption" |
+| 2026-10 | US domestic flights only (BTS) | Only open flight-level delay data with tail numbers |
+| 2026-10 | Scope: 10 hubs, train 2025, test 2026 (**supersedes** an early suggestion of calendar year 2024 with 20–30 airports, which was chosen only because ADS-B overlapped then) | Feasible in 6 weeks; tested on recent data; ADS-B dropped so 2024 is no longer needed |
+| 2026-10 | `T_pred` = scheduled departure − 2 h | Realistic operational lead time; forces leakage-safe features |
+| 2026-10 | ADS-B dropped | Very large, optional, not needed for the core objective |
+| 2026-10 | Data stored outside repo/OneDrive; raw files kept | 120 GB storage budget; reproducibility; avoid cloud sync |
+| 2026-10 | Tools: Python, DuckDB/Databricks Free Edition, MLflow, PyTorch, FastAPI, Streamlit, Docker, GitHub Actions, Azure for Students | Free; enterprise-relevant (Accenture–Databricks partnership) |
+| 2026-10 | Tool policy: core = Databricks, MLflow, pandera, Streamlit + pydeck, Hugging Face Spaces, GitHub Actions, ruff; extras = Power BI, Evidently, Azure, Codecov, demo video; skip Vercel, AWS, Kubernetes | Every tool must solve a real problem; visuals that recruiters see |
+| 2026-10 | Inputs include destination weather and radar; tabular encoder explicit; cost-style metric; cloud note + LinkedIn post as deliverables | Arrival conditions affect delays; evaluation and deliverables that recruiters value |
+| 2026-10 | Download scripts in `src/ingest/` (BTS, station list, METAR, TAF, radar), resumable, config-driven | Reproducible Bronze layer; same code for sample and full scope |
+| 2026-10 | Training period extended to **2024 + 2025** | Two full seasonal cycles: every month (and storm season) seen twice, more rare severe-weather days; pipeline built on 2025 first to limit risk; 1-year vs 2-year comparison reported as an experiment |
+| 2026-10 | 2026 data = validation + final test; walk-forward replay and monthly ingestion use it without leakage | Clear separation between learning, tuning and evaluation |
+| 2026-10 | Image encoder chosen by a small validation comparison (scratch CNN, ResNet18, EfficientNet-B0, ConvNeXt-Tiny, optional ViT) | Evidence-based choice; radar ≠ natural images |
+| 2026-10 | Plan organised in **phases** with exit criteria instead of fixed weeks | Move on as soon as a phase is done; finishing early is allowed |
+| 2026-10 | Storage 120 GB → radar `n0q` kept with crop-and-delete; crops stored compactly | High quality without filling the disk |
+| 2026-10 | Deep training on Kaggle GPU; Databricks for joins/Delta/MLflow; DuckDB as local fallback | Databricks Free Edition has no GPU and daily quotas |
+| 2026-10 | PostgreSQL not needed (Could): the demo reads precomputed predictions from Parquet/DuckDB | Less setup; focus on the model |
+| 2026-10 | No separate "sample phase": exploration uses one month; code is parameterised by dates and run on everything once correct | Saves time under the 6-week deadline |
+| 2026-10 | Git handled manually by the author; AI assistants never run git commands | Full control over history |
+| 2026-10 | Rotation chains built per tail over continuous UTC time; a ground time above the data-chosen threshold (`chain_break_ground_time_hours`, set in Phase 1 step 1.2) starts a new chain | Overnight rest/maintenance absorbs delays; red-eyes cross midnight |
+| 2026-10 | Chain break threshold chosen from the ground-time distribution; overnight stops and maintenance handled as chain breaks | Delay propagation mostly happens within an operating day |
+| 2026-10 | PC Parquet = master copy; develop joins in DuckDB; run the real Bronze/Silver/Gold pipeline + MLflow on Databricks; export Gold back | Real Databricks work for the CV, no data split, quota-proof |
+| 2026-10 | Renamed airports handled by `airport_aliases` in `config.yaml` (first case: `DJT` → `PBI`; used by `build_station_list` and `radar_needed_hours`); Silver keys airports on BTS `OriginAirportID` / `DestAirportID`; IEM weather ids that differ from the code go in `weather_station_ids` (PBI: METAR `DJT`, TAF `KPBI` + `KDJT` as two raw files, merged in Silver) | One physical airport = one station and one category for the model; BTS codes can change mid-period (PBI → DJT, Aug 2026), and IEM handles the rename differently for METAR (history moved) and TAF (archive split) |
+| 2026-11 | Radar crop size **256 → 384 px** (≈ 213 km N–S, ≈ 178 km E–W at ATL); old 256 px crops deleted, never mixed (`download_radar` checks the size of existing `.npz` files) | A storm moving 40–50 km/h covers ~100 km in the 2 h between `T_pred` and departure; 256 px saw only ~±70 km. Same download time (same national images); storage ~34 GB of crops instead of ~15 GB |
+| 2026-10 | Repo private at start, public after cleanup (end of Phase 1–2) | Clean first impression; unlimited Actions minutes on public repos |
+| 2026-11 | `chain_break_ground_time_hours` = 4 | July 2025 (training data): histogram valley at 4.0–4.5 h; extra risk after a late arrival drops from +11 points (3–4 h) to +4 (4–5 h) and ~0 at 6–12 h (+4.2 points again at 12–24 h, 21,711 links); to recheck on all months and with a 4 h vs 24 h check in Phase 2 |
+| 2026-11 | Silver built as **DuckDB SQL for set-based work** (`sql/silver/`, one transformation per file) + **Python for text parsing and radar pixels**, reusing the tested `src/transform` functions; where SQL re-implements one (TAF product tie rule, TAF group periods) a parity test compares both | Fast and portable to Spark SQL (Databricks); one tested definition of every rule; each step can be read on its own |
+| 2026-11 | `silver/airports.parquet`: a time zone for **every** BTS AirportID (airportsdata, alias-aware: DJT → PBI), while weather and radar stay limited to the 314 `stations.csv` airports (`has_weather_station`) | With zones from stations.csv only, July 2025 had 4,250 `no_time_zone` departures (49 small airports, previous legs of hub flights) |
+| 2026-11 | `flight_key` = FlightDate \| airline \| flight number \| Origin \| **Dest** \| **CRSDepTime** (unique on every month); a missing part stays empty; flight number stored as nullable `Int64` | The old key (date, airline, number, origin) has 2 duplicate rows (2026-01-04 F9 3237 JFK → CVG and JFK → LAS, both cancelled). One flown row has no flight number (2024-08-25 F9 MIA → ATL, N343FR): kept, key `2024-08-25\|F9\|\|MIA\|ATL\|0600`; without `Int64` that month's keys would read `1080.0` |
+| 2026-11 | Silver `tail` = `Tail_Number` stripped and upper-cased, empty → missing (`tail_raw` kept) | 2 flown rows have lower-case letters (N360Fr, n346FR): same aircraft as the upper-case spelling |
+| 2026-11 | In Silver, labels are prefixed `y_` (`y_DepDelay`, `y_DepDel15`) and analysis-only columns `aux_` (ArrDelay, ArrDel15, DepTime, ArrTime, TaxiOut, WheelsOff, the 5 cause columns, CancellationCode) | Known only after the flight: the prefix makes an accidental model input visible (Golden rule 2) |
+| 2026-11 | Flight time flags: `sched_inconsistent` has **three states** (`ok` / `inconsistent` / `not_checkable`); summary `time_quality` with precedence invalid > no_time_zone > dst_ambiguous / dst_nonexistent > invalid_duration > sched_inconsistent > sched_not_checkable > ok | "False" must never mean "not checked"; one column says the most serious problem of a row. `sched_not_checkable` (CRSArrTime not a valid clock text while departure and duration are fine) added so that `ok` always means "checked" |
+| 2026-11 | METAR dedupe, one row per (station, time), in this order: drop a short `AUTO … MADISHF` copy when a full report shares the time → else keep the `COR` → else the longest text → else the first row; each dropped row counted with its reason. `maintenance` = a separate `$` token anywhere (military stations write `$ COR 2257`) | DuckDB's ASOF join picks an arbitrary row when times tie, so the choice must be made in Silver |
+| 2026-11 | TAF: one product per (station, issue time), **highest `product_id`** wins (same rule as `latest_taf_at_or_before`); `kind` from the `product_id` suffix, never from `is_amendment`; TEMPO/PROB periods whose end is before their start (IEM misreads end hour "24" on day 30/31) **rebuilt from the raw `DDHH/DDHH` text** (`rebuild_group_end`, flag `period_rebuilt`); groups starting ≥ issue + 24 h flagged `beyond_horizon` | `is_amendment` is empty for part of the file; 86/86 KATL broken periods (89.5 % thunderstorm groups) rebuilt exactly; 30 h TAFs exist and the 24 h horizon keeps the safe side |
+| 2026-11 | Radar Silver features: shares ≥ 20/40/50 dBZ over pixels ≠ 255, `max_dbz` / `max_dbz_near` (41 × 41 px ≈ ±11 km) **capped at 75**, **−35 = no echo**, **NaN = no image** (no pixel inside the composite) | Clear sky is information, a missing image is not; isolated artefact pixels reach 92 dBZ |
+| 2026-11 | A TAF product is identified by **(station, product_id)**, not product_id alone; Silver checks (station, issued) and (station, product_id) are unique over all stations | One NWS bulletin can carry the TAFs of several airports under one product_id (2 real cases: TTN 2025-11-24 `…TAFABE`, SAT 2026-05-12 `…TAFAUS-AAA`, each with its own forecast groups) |
+| 2026-11 | Gold column prefixes: `id_` identifiers, `x_` model inputs **only**, `ts_` the moment each time-dependent input became known, `y_` labels, `aux_` analysis only; plus the two label filters `label_ok` / `next_label_ok`. `gold.input_columns()` = the `x_` columns | The model's allowlist is one rule; the schema checks every column has a prefix and every `ts_` ≤ `T_pred` − margin (Golden rule 2 testable row by row) |
+| 2026-11 | Gold keeps every hub departure, **cancelled and diverted ones included**, with `label_ok = False` (also False without `T_pred`: 7 `dst_ambiguous` hub departures) | The data-quality report can count them; they still exist for the traffic counts of other flights; never a delay label (this plan, Phase 2) |
+| 2026-11 | Traffic counts (origin departures in the hour / ±1 h, destination arrivals in the arrival hour) count **every scheduled row, cancelled flights included** | Counting only flown flights would leak future cancellations (a quiet hour = many cancellations) |
+| 2026-11 | Network-state feature: among flights scheduled to leave the origin in [`T_pred` − 2 h, `T_pred`), the share **already known** to be ≥ 15 min late at `T_pred` (left late, or not left and ≥ 15 min past schedule; a cancelled flight = not left) | Strong signal of airport-wide disruption; a flight leaving after `T_pred` never counts by its real delay (`known_late_at`, parity- and leakage-tested) |
+| 2026-11 | **Model inputs never use another flight's `Cancelled` / `Diverted` flags.** Previous-leg link for inputs = schedule rules only (`link_rules_at_t_pred`: airport, ground time too long / short / unknown); status = `previous_leg_status_at_t_pred` (a cancelled leg = "not left yet": late on the ground / not due; a diverted leg is never "arrived"). Chains use the same schedule rules. `link_rules` (all rules) stays for the propagation label and `aux_prev_*_full` | BTS does not say when a flight was cancelled; a diversion happens during the previous flight. July 2025: 415 previous legs divert after `T_pred`, 30 are cancelled after their own departure (itself after `T_pred`): "broken link" would tell the model the future. 979 July flights (0.48 %) change; the reference numbers (75.15 %…) are reproduced with the full rules |
+| 2026-11 | Holiday as a **signed distance** to the nearest major US holiday (New Year, Memorial Day, Independence Day, Labor Day, Thanksgiving, Christmas; real date, not the observed day off), clipped to ±7, + `x_is_holiday` | 2025: Thanksgiving Day was the calmest day (9.1 % late), the Saturday–Tuesday after 33.6 / 48.7 / 38.0 / 32.4 %: a 0/1 flag mixes opposites |
+| 2026-11 | Propagation label: `next_label_ok` = valid link to the next leg (`link_rules`) + next leg flown and not diverted + **split embargo** (a training row whose next leg is in validation, and validation → test, loses its label); `y_next_*` are NULL when `next_label_ok` is False | The label must not come from the next period; NULL so the embargo cannot be undone by accident |
+| 2026-11 | Event days **kept and flagged** (`aux_event_day`, config `event_days`): it_outage_2024 (2024-07-19 → 23), shutdown_faa_cuts_2025 (2025-11-07 → 14), winter_storm_2026_01 (2026-01-24 → 27, validation); causes checked in the news, sources in the report | Real disruption the model meets in production; cancelled flights are not labels, so those days are a biased sample: reported, not hidden |
+| 2026-11 | METAR in Gold = the last **readable** report (`parse_ok`) with valid ≤ cutoff, at most 24 h old (`too_old` otherwise); IEM backfill copies kept with `aux_*_metar_backfill`; `aux_*_metar_skipped_failed` counts a newer unreadable report | A failed report would blank every METAR number; a report > 24 h old describes another day (HDN / WYS outages) |
+| 2026-11 | TAF inputs: base group at the target time + over all groups in force: any TS, TS only in TEMPO/PROB, max probability among groups with TS (base 100, PROB 30/40, TEMPO has none → 0 if only TEMPO), min visibility, min ceiling, max gust; NULL + `x_*_taf_covered = False` when not covered | TEMPO has no written probability: no number invented; NULL in a TEMPO / PROB group means "as in the base group", so min / max ignore it |
+| 2026-11 | Radar inputs: newest frame (share ≥ 20 / ≥ 40 dBZ, max dBZ near the airport), trend = newest − oldest share ≥ 40, number of frames with an image; the 3 crop keys kept (`id_*_crop_key_lag*`) for the Phase 3 CNN, each frame's status in `aux_` | Simple numbers for XGBoost; a missing newest frame stays missing (never an older or future frame silently) |
+| 2026-11 | Availability margins **metar 10 / taf 5 / radar 0** minutes (`config.yaml` `availability_margin_minutes`), plus a **per-frame radar publication check**: a frame is used only if its national image was written on IEM at or before `T_pred` − margin (`raw/radar_publish_times.parquet`; otherwise status `published after T_pred`, counted like a missing frame), and `ts_*_radar` = the publication time of the newest frame used. **Rule: margin = p95 of the measured delay, rounded up to 5 min** | **METAR**, measured live on 2026-11-24 (aviationweather.gov API, `receiptTime − obsTime`, 3,200 reports of 313 of our airports over ~24 h): median 3.6 min, p90 5.3, p95 6.2, p99 10.9; 98.4 % within 10 min (rare outliers 50–58 min) → 10 min. Cost on July 2025 (202,956 flown hub departures): the METAR changes for 23.7 % of flights, median origin METAR age at `T_pred` 27 → 39 min. **TAF**, measured the same way (`dbPopTime − issueTime`, latest TAF of 310 airports): median 0.4 min, p95 1.1, 99.7 % within 5 min → 5 min. Cost on all 6,188,382 hub departures: the TAF changes for 3.6 % (origin) / 2.8 % (destination), median origin TAF age 72 → 77 min. **Radar 0**, measured: IEM writes each n0q composite about 1.5 min BEFORE its stamp (HTTP `Last-Modified` on 5 days incl. both 2025 DST days; live on 2026-11-24: image 10:25 online at 10:23:34; the listings of all 976 days: 99.85 % of the hourly images before their stamp). The mosaic uses radar products from the 15 min before the run, so the content is older than the stamp. The 34 late hourly images (up to 24 h late) are removed per frame by their publication time; a margin would not catch them (margin 60 still leaves 0.2 % of flights) and would make the newest frame one hour older for ~19 % of flights. **Limitation:** METAR / TAF arrival times exist only for the last ~15 days (METAR) and ~30 days (TAF); IEM's "entered" time is the issue time again. So 2024–2025 METAR / TAF delays cannot be measured: the margins assume today's delays. Radar is the only source checked over the whole period |
+| 2026-11 | METAR reports whose text contains the word **FIBI** ("filed but impracticable to transmit") are **never model inputs**: the Gold METAR join skips them exactly like an unreadable report (the previous readable non-FIBI report, same 24 h limit); `aux_*_metar_skipped_fibi` and the Gold log count the skipped ones | A FIBI report was not sent on time, so its real arrival time is unknown: it may not have existed at `T_pred` (Golden rule 2). Silver: 13,002 readable FIBI reports (7,462 normal + 5,540 IEM backfill copies, 2023-12-30 → 2025-10-17). Before the fix Gold used one for 1,208 origin / 1,943 destination flights (3,025 flown flights, all train); after: 0. Cost: 17 train destination METARs become `too_old` |
+| 2026-11 | **Aircraft-swap details are analysis only.** `x_prev_break_reason` becomes `aux_prev_break_reason_sched` (same values, same rules); `x_buffer_min` = the scheduled ground time **only on a link valid for inputs** (`x_has_prev`), NULL on every broken link; new `aux_buffer_min_sched` = the scheduled ground time of every same-airport link (the former `x_buffer_min`). `x_prev_status` still says `broken link`; the labels, `next_label_ok`, `aux_prev_*_full` and the chain rules are unchanged. Gold: 84 `x_`, 46 `aux_`, 165 columns | BTS `Tail_Number` is the aircraft that really flew, not the one planned at `T_pred`. A planned rotation never puts one aircraft on two overlapping legs, so an overlap or an airport mismatch mostly exists because the airline swapped aircraft (or a leg is missing from BTS), and BTS does not say when the swap was decided: it may be after `T_pred` (same reasoning as the Cancelled / Diverted decision above). Train `label_ok` rows (4,563,583): valid link with the previous leg in the air 2,944,504 (64.5 %), 18.9 % late (≥ 15 min), median delay −2 min; `ground_too_long` 844,802 (18.5 %), 17.0 %, −3; `ground_too_short` 129,128 (2.8 %), 90.6 %, +66; `airport_mismatch` 106,267 (2.3 %), 41.8 %, +5 (mean +65); scheduled buffer < 0 (overlap, inside `ground_too_short`) 85,782, 95.6 %, +85. A reviewer check (XGBoost, 400,000 training rows, scored on validation): ROC-AUC 0.817 with the details vs 0.805 without; on the flights without a swap pattern 0.793 vs 0.792: the details add almost nothing on normal flights, nearly all their gain comes from the swap rows (61 % late in validation) |
+| 2026-11 | **Test split locked until Phase 4.** `src/models/data.py`: `load_split("test")` and any read of a test month raise `TestSetLocked` unless `allow_test=True`; nothing in Phase 2 passes it (a test scans `src/` and notebooks 04*); the training command refuses a training or evaluation window that touches the test months. Phase 4 scores every model once, at the same time, with the thresholds chosen on validation (the XGBoost models are saved in `results_dir/<run>/models/` for that) | One look at the test months turns them into a second validation set: no honest final number would be left. Model selection, early stopping and thresholds on validation only (Golden rule 3) |
+| 2026-11 | **XGBoost minutes model = `reg:absoluteerror`** (late >= 15 min: `binary:logistic`; next leg: absolute error too) | MAE is the plan's minutes metric; the absolute error predicts the median, so the long tail (p99 209 min, max 3,360 min in training) does not drag every prediction up. Consequence: 83 % of the validation predictions are within 10 min of 0 (56.8 % of the flights leave early); the chance model flags the risky flights. Validation: MAE 15.21 min vs 18.42 (constant) / 19.57 (naive upstream) |
+| 2026-11 | **Thresholds chosen on validation, two kinds:** precision / recall / F1 at the threshold with the best F1 (XGBoost: chance >= 0.301, precision 57.5 %, recall 59.2 %); the cost-style metric at the CHEAPEST threshold for the stated costs (`cost_missed_delay` 1 / `cost_false_alarm` 0.2, stated assumptions: chance >= 0.167, 95.6 per 1,000 flights vs 213.8 without alerts), with a sensitivity table (false alarm 0.1 / 0.2 / 0.5 / 1.0, each with its own cheapest threshold). Phase 4 uses the same thresholds unchanged | A threshold chosen on the test would be a test-set choice. The best-F1 threshold ignores costs: at a false-alarm cost of 0.1 it would cost 96.6 per 1,000 flights, more than "alert every flight" (78.6), while the cheapest threshold costs 66.0 |
+| 2026-11 | **1 year vs 2 years: day-block bootstrap rule**, written in `docs/learning_log.md` on 2026-11-26 before any result: 2024 + 2025 is kept only if the 95 % interval of MAE(2 y) − MAE(1 y) on validation is entirely below 0 (59 days resampled with replacement 1,000 times, seed 2026); otherwise 2025 only. Notebook 04b prints the rule from the log (stops without it) and applies it by code. **Result: −0.051 min, interval [−0.067, −0.033] → training keeps 2024 + 2025** (ROC-AUC +0.0017, [+0.0008, +0.0027]); same function, inputs, settings and validation days | Choosing the rule after the result would allow picking whatever looks best. Days, not flights, are resampled: flights of one day share the weather and the airport state. The gain is small (0.3 % of the MAE); the interval is narrow because both models score the same flights |
+| 2026-11 | **MLflow and results under `data_dir`:** `mlflow_tracking_uri` file:///C:/data/flight-delay/mlruns (MLflow 3.17 keeps the file store only behind `MLFLOW_ALLOW_FILE_STORE=true`, set by `src/models/tracking.py`), `results_dir` C:/data/flight-delay/results. One MLflow run per training command (parameters, Gold version = rows per split + SHA-256 of the Gold files, feature list, metrics, training time, peak memory) with a nested run per model; `results_dir/<run>/` holds metrics.json, predictions.parquet, importance.csv, search.csv, settings.json, inputs.json, models/. Notebooks 04 / 04b only read these files | Golden rule 9 (no data in the repo); notebooks that never retrain run in seconds; a metric added later is recomputed from the saved predictions (`--refresh-metrics`) without retraining; `mlflow migrate-filestore` can move the runs to a database later |
+| 2026-11 | **Constant inputs dropped:** an input with one single value in the training rows of a run is removed and logged: `x_o_metar_ok`, `x_o_taf_covered` (always True in all 24 training months: every hub always has a usable METAR and TAF) → 82 inputs | A constant carries no information; computed per run on its own training rows (2025 alone and the summer backtest drop the same two) |
+| 2026-11 | **x_dest (about 300 destinations) chosen per model on validation** among plain native category / regularised (`max_cat_threshold` 16, `min_child_weight` 50) / removed, at depth 8 and 10: 6 settings on a fixed 25 % training sample (1,140,896 rows, seed 2026), early stopping on validation, the chosen setting retrained on all 4,563,583 rows. **Chance model C8 (x_dest removed)**: ROC-AUC 0.8140 vs 0.8137 regularised / 0.8113 plain; **minutes model B10 (regularised, depth 10)**: MAE 15.322 vs 15.333 removed / 15.373 plain (depth 8). The next-leg model uses B10. Importance = permutation on validation | Plain `x_dest` is the worst setting at both depths for both models: the trees memorise airports (overfitting). Gain importance ranks inputs very differently from permutation (`x_crs_elapsed_min` #10 vs #35, `x_prev_status` #7 vs #2), so it is not used to judge inputs |
+| 2026-11 | **Summer backtest = diagnostic only:** train 2024-01 → 2025-05, evaluate 2025-06 → 2025-08 (inside the training period), with and without the weather inputs (`x_o_` / `x_d_`), number of trees from the main run, no threshold; never used to choose a model, no test row | Validation is winter (origin TAF thunderstorm in 0.3–0.4 % of its rows vs 5–9 % in summer): it cannot show what weather inputs are worth. Result: ROC-AUC 0.8405 → 0.8468 with weather (+0.006), +0.012 on thunderstorm days (MAE 27.88 → 27.19 min), +0.003 on the other days |
+| 2026-11 | **Chain threshold check 4 h vs 24 h (the check promised in the 4 h row): 24 h wins by the rule, the switch is NOT applied yet.** A Gold copy built with 24 h (`build_gold --chain-hours 24 --gold-dir chain_24h` → `data_dir/gold_variants/chain_24h/`; the real Gold and `config.yaml` stay at 4 h) has the same rows and `label_ok` in every month and split and the same validation flight keys; the training run `main_chain_24h` reuses the settings of `main_2024_2025` (B10 / C8, same 82 inputs, early stopping on validation). Validation, same 333,366 flights: MAE 15.21 → 15.01 min, **difference −0.197, 95 % day-block interval [−0.232, −0.158]**; ROC-AUC 0.8174 → 0.8256 (+0.0082 [+0.0073, +0.0091], reported). Morning flights (before 09:00 local): ROC-AUC 0.698 → 0.732. Next leg on the 211,134 flights labelled in both Golds: MAE 16.30 → 16.25. Inputs: valid previous link 76.3 % → 92.9 % of train `label_ok` rows, previous leg "arrived" 6.3 % → 22.4 %, mean chain length 3.05 → 28.0 legs. **Rule result: 24 h replaces 4 h.** Switching = `chain_break_ground_time_hours: 24`, real Gold rebuilt (`--force`), step 2.4 retrained and notebooks 04 / 04b re-run: a separate decision → see the next row | Rule written in `docs/learning_log.md` before the run (2026-11-27): 24 h only if the MAE(24 h) − MAE(4 h) interval is entirely below 0; the interval is. The gain comes from overnight links: the previous evening's leg (arrived, with its known delay) and the overnight buffer become inputs; the 4 h valley in the ground-time histogram separated turnarounds from overnight stops, but an overnight stop still carries information. To weigh before switching: BTS `Tail_Number` is the aircraft that really flew, and a swap during a long stop at the same airport is invisible in the schedule; 24 h accepts many more 4–24 h stops as valid links (same limitation as the aircraft-swap row, larger exposure). Notebook 01's chain numbers and the quality report describe 4 h |
+| 2026-11 | **Chain threshold stays 4 h; the switch to 24 h is not made** (decided 2026-11-27, after the check of the previous row). `config.yaml` keeps `chain_break_ground_time_hours: 4`; the real Gold, step 2.4 and notebooks 04 / 04b stay as they are; the Gold copy `data_dir/gold_variants/chain_24h/` is no longer needed | Validation, same saved predictions, four groups by the previous-leg link (swap pattern = real-Gold `aux_prev_break_reason_sched` `ground_too_short` / `airport_mismatch`; the others from `x_has_prev` in both Golds): **swap pattern** 20,727 flights, 61.1 % late, mean predicted chance 41.5 → 54.5 %, MAE 61.19 → 57.97 min; **stop of 4–24 h** (broken with 4 h, valid with 24 h) 59,024, 15.5 % late, chance 20.5 → 14.9 %, MAE 14.76 → 13.90; **valid in both** 245,696, 19.3 % late, MAE 11.21 → 11.30; **broken in both** 7,919, 26.8 % late, chance 28.9 → 40.7 %, MAE 22.27 → 26.00. With 4 h the overnight-stop flights share `broken link` with the swap flights and are overrated (20.5 % predicted vs 15.5 % real); 24 h moves them out, which helps them, but leaves `broken link` as a swap flag (train: 57 % late with 24 h vs 28 % with 4 h): it leaks the aircraft swap (aircraft-swap row above). So the swap flights gain and the flights still broken are overrated (40.7 % vs 26.8 %). All non-swap flights together (312,639): +0.003 min, 95 % day-block interval [−0.020, +0.024]. On the flights without the swap leak, the rule written beforehand gives 4 h. This matches notebook 01 §9: after a late arrival, the extra chance that the next leg leaves late is +11.6 points at 3–4 h, +4.1 at 4–5 h and about 0 at 6–12 h (+4.2 points again at 12–24 h, 21,711 links) |
+| 2026-11 | **Phase 3 runs on the GPU with frozen encoders and a per-unit embedding cache.** torch 2.14.1+cu130 replaces the CPU build in the venv (tested first in a throwaway venv; Smart App Control did not block it). Downloads: torchvision ResNet18 ImageNet weights (download.pytorch.org, 46.8 MB) and sentence-transformers/all-MiniLM-L6-v2 (Hugging Face, 91.6 MB in the cache). Each unit (METAR report, TAF groups in force, radar triple) is embedded once, cached as Parquet under `phase3_dir`, and the models train a small head on the cached numbers | Measured on this PC: ResNet18 at 128 px 268 images/s on the CPU vs 5,741 on the GPU (fp16); MiniLM 267 texts/s on the CPU vs about 6,000 on the GPU (fp16). Units of train + validation: 1.78 M radar triples, 1.95 M METAR reports, 1.17 M TAF texts: hours on the CPU, minutes on the GPU. A frozen encoder is never fitted on our labels, so the cache holds no label information and Phase 4 adds the test units with the same encoders |
+| 2026-11 | **Decoded METAR / TAF sentence = the Silver parsed fields + two things read from the coded text: the present-weather groups** (light snow, freezing rain, fog ...) **and the METAR temperature** (`src/features/weather_text.py`, deterministic, no language model). A NaN gust is left out (no gust), a NaN ceiling is written "no ceiling"; in a TEMPO / PROB group a NaN is left out (as in the base group). Remarks (except the thunderstorm hint) and pressure are not decoded: the raw text keeps them | The Silver fields keep one `precip` flag and no temperature, while validation is winter. Validation METAR reports: 5.4 % have snow, ice pellets or a freezing phenomenon, 55 % of those with a precipitation word (train 21 %); 28.9 % are at or below 0 °C (train 7.6 %), and no Gold input carries temperature. Without them the decoded sentence would only restate the parsed numbers in words, and "raw vs decoded" would compare information, not form |
+| 2026-11 | **Neural-network inputs (`src/models/tabular.py`), fitted on training rows only:** gust / ceiling NaN → a 0/1 `__reported` input + a fill (gust 0, ceiling = the highest training ceiling); every other nullable input of the Gold spec → a 0/1 `__missing` input + the training median; numbers clipped to their training 0.1–99.9 % range, then standardised; categories as embeddings: code 0 = unseen (a zero vector, never trained), 1 = missing, 2.. = training levels | §10 step 3.1. The flags follow the Gold column spec, not the data, so a NaN that first appears in validation still gets its flag. Clipping keeps a 1,000-minute delay from setting the scale. An unseen destination means "nothing known", like XGBoost's NaN |
+| 2026-11 | **Radar image unit = (airport, lag2, lag1, lag0) as 3 channels**, used for a flight only if all three frames are "ok" (otherwise that radar is masked). dBZ = value × 0.5 − 32.5 for 0..254 (0 = no echo → −32.5, just below the weakest echo), 255 → masked, cap 75 dBZ; 384 → 128 px by 3 × 3 block means over the unmasked pixels; one mean / standard deviation measured on 3,000 random training units (seed 2026); masked pixels = the training mean | Clear sky stays information and "outside the image" stays missing (§4), with no special value for "no echo". Silver has 0 crops with a 255 pixel: the mask is a safety net (masked pixels are counted in the cache log) |
+| 2026-11 | **One network shape and one training rule for every Phase 3 model** (`src/models/neural.py`): MLP 512 → 256 → a 128-number embedding → minutes head (L1) + late head (binary cross-entropy); loss = L1 / training MAE of the median + BCE; AdamW, learning rate 1e-3, batch 4,096, learning rate / 3 when the validation loss stops improving, early stopping after 3 epochs without improvement, the best epoch's weights kept (one checkpoint, so one embedding per flight for Phase 4). A missing text / radar slot is masked (zeros + a 0 flag), never an empty text or a blank image | The models then differ only by their inputs, so the comparison measures modalities, not tuning. L1 predicts the median like XGBoost's `reg:absoluteerror`, so the MAE is comparable. Tabular MLP vs XGBoost on validation: MAE 15.13 vs 15.21 min (−0.081, day-block interval [−0.117, −0.044]), ROC-AUC 0.8168 vs 0.8174 (−0.0007 [−0.0017, +0.0003], within luck); MAE on the late flights 52.1 vs 50.7 (the MLP stays closer to 0) |
+| 2026-11 | **Encoder selection rule first, enforced by code:** `train_unimodal` (text, radar and their numbers references) and `radar_cnn train` stop with `RuleMissing` until `docs/learning_log.md` has an entry whose heading contains "encoder"; notebook 05 prints the rule and stops without it. Every text / radar run also reports the summer window of step 2.4 (train 2024-01 → 2025-05, evaluate 2025-06 → 08), which then became the deciding window (row "Phase 3 encoder choice" below) | Same reasoning as the 1 y vs 2 y rule: a rule chosen after the results could pick whatever looks best. Validation is winter (thunderstorms rare), so the summer window shows what the weather inputs are worth |
+| 2026-11 | **Small CNN from scratch trained on a fixed sample** (100,000 training + 20,000 validation flights with at least one usable radar side, seed 2026; four stride-2 convolutions → 128 numbers, one CNN for origin and destination), then frozen and treated exactly like ResNet18: every unit embedded, the same head trained on all flights | Both image candidates are then compared on the same flights with the same head. Training the CNN on every flight would need every triple at 128 px on disk (1.78 M × 49 KB ≈ 87 GB) |
+| 2026-11 | **The summer runs use their own small CNN, trained without the summer months.** `small_cnn_summer` (`python -m src.models.radar_cnn sample / train --variant small_cnn_summer`): same size and seed as `small_cnn` (100,000 training flights + the same 20,000 validation flights), training flights drawn from 2024-01 → 2025-05 only, trained for exactly the best number of epochs of `small_cnn` (the validation flights are only reported), its own embedding cache; used only by the summer runs (refused on validation). **Every text / radar run checks that its encoder never learned from a flight of its evaluation window** (`radar_cnn.check_encoder_window`, `EncoderLeak` otherwise; saved in `metrics.json` → `encoder_check`). ResNet18 and MiniLM learned from no flight | `small_cnn` drew its 100,000 training flights from all of 2024–2025: 13,168 of them (13.2 %) are in June–August 2025, the summer evaluation window. Its summer score would come partly from flights it learned from, and a frozen encoder cannot be undone by the head. The number of epochs comes from `small_cnn` (chosen on validation), so nothing is chosen on the summer window |
+| 2026-11 | **Phase 3 encoder choice: the summer window decides, validation is a no-harm check** (rule written in `docs/learning_log.md` on 2026-11-29, before any text or radar result). Image: frozen ResNet18 is the default; the small CNN replaces it only if the 95 % day-block interval of MAE(small CNN) − MAE(ResNet18) on the summer window (train 2024-01 → 2025-05, evaluate 2025-06 → 08) is entirely below 0 AND the same difference on validation is not entirely above 0. Text: the decoded sentence is the default; raw text replaces it under the same two conditions. Text vs parsed numbers and radar images vs radar numbers are reported, not used to decide (whether text and radar add anything on top of the tabular inputs is measured in Phase 4). Notebook 05 applies the written rule by code on both windows (`report_phase3.apply_encoder_rule`). The step 2.4 row "summer backtest = diagnostic only" stays for step 2.4 | Validation is January–February: an origin TAF thunderstorm in 0.3–0.4 % of its rows. The test months are March–August, with summer storms. A choice made on validation alone would pick the weather encoders in the season where weather matters least. The summer runs are trained only on months before the window and reuse the number of epochs chosen on validation; validation still blocks a candidate that is clearly worse in winter. **Result (2026-11-30):** image: small CNN − ResNet18 summer +0.071 min [+0.008, +0.132] → **ResNet18 stays**. Text, first result: raw − decoded summer −0.199 [−0.273, −0.113], validation −0.079 [−0.124, −0.028] → raw would replace decoded; but raw text starts with the station id and the report times, and a lookup with no weather (training late rate per origin + destination + local hour, smoothed with 50 pseudo-flights) reaches the same validation scores (MAE 18.18 / ROC-AUC 0.617 vs raw 18.20 / 0.618). **Addendum** written before its check (learning log, 2026-11-30): raw text without station id and day / time groups ("raw stripped") vs decoded, same conditions. Raw stripped − decoded summer −0.035 [−0.094, +0.025], validation −0.019 [−0.053, +0.017] → **the decoded sentence stays** and is the text form of the fusion; raw − raw stripped −0.164 [−0.217, −0.102] (summer): about 80 % of raw's lead was where and when. The first raw-vs-decoded result stays reported. **Addendum 2** (written before the runs): frozen EfficientNet-B0 and ConvNeXt-Tiny (torchvision ImageNet weights, same 128 px triples, scale, head and settings; EfficientNet-B0 computed in float32 because in float16 it drifts 18 % from float32 on radar triples, lowest cosine 0.43) each against ResNet18, same rule; several passing → lowest summer MAE. EfficientNet-B0 − ResNet18 summer +0.431 [+0.338, +0.529], validation +0.107 [+0.043, +0.170]; ConvNeXt-Tiny summer +0.069 [+0.010, +0.132], validation +0.017 [−0.020, +0.055] → **none passes, ResNet18 stays** (image encoder of the fusion) |
+| 2026-11 | **Rotation sequence (step 3.4) built from Gold's own chains, without rebuilding Gold.** `sql/phase3/rotation_legs.sql` (run by `python -m src.models.rotation`) reads the output of `sql/gold/legs.sql` itself (same schedule rules, `link_rules_at_t_pred`, and the 4 h threshold of the real Gold; Silver flights of M-1, M, M+1 with Gold's row order; test-month files never opened) and writes `phase3_dir/units/rotation_legs.parquet`: per label_ok flight, the earlier legs of its current chain, at most the last 8, oldest first, never across a broken link (no break reason, no buffer of a broken link: aircraft-swap row above). Per leg only what is known at `T_pred` (status, departure / arrival delay if already known, else NULL + flag, known minimum delay, ground time before the next leg, scheduled duration, hours before `T_pred`, airports), each known value with its `ts_` <= `T_pred` (pandera). Models: `--kind rotation` = a GRU (64 hidden, airports as training-only embeddings) whose last state is one masked slot of the common head, per-flight embedding saved for Phase 4; `--kind rotation_numbers` = Gold's rotation `x_` through the same MLP (reference). Validation only (rotation is not weather) | One definition of the chain rules (legs.sql) and a check on every flight that the sequences say exactly what Gold says: the newest earlier leg is Gold's previous leg (key, status, delays, buffer) and the length is min(`x_chain_leg_number` − 1, 8): 0 mismatches over 4,896,949 flights, 0 values known after `T_pred`. Rebuilding Gold for an input only the GRU uses would change the Gold version logged by every Phase 2–3 run. 8 legs keep nearly everything (more than 8 for 0.86 % of training flights; 0 earlier legs 23.7 %, 1 26.1 %, 2+ 50.1 %). Result (validation): GRU MAE 15.94 / ROC-AUC 0.7534 vs reference 16.22 / 0.7459, GRU − reference −0.286 min [−0.312, −0.261] (reported, not a decision); 0 on flights without an earlier leg, −0.101 [−0.123, −0.076] with one, −0.561 [−0.613, −0.509] with 2 or more. The tabular MLP (15.13) stays better: whether the sequence adds next to the tabular inputs is the Phase 4 ablation |
+| 2026-11 | **Phase 4 fusion design (part 1): one network trained end to end on the tabular and rotation parts, frozen weather encoders, rule first.** `src/models/fusion.py`: the tabular MLP (TabularPrep, the 82 inputs) and the rotation GRU are trained together with the fusion head; their saved Phase 3 per-flight embeddings are never fused. Text = 4 slots (origin / destination METAR and TAF, decoded sentences, frozen MiniLM), radar = 2 slots (origin / destination, frozen ResNet18), each with a small trainable projection; a missing slot is masked (zero vector + flag). Three architectures: late fusion (default of the rule), cross-attention (one token per slot + a learned summary token, 2 transformer layers, missing slots masked out of the attention) and gated (a learned weight per modality and flight, softmax over the modalities present). Modality dropout in training only: the text block and the radar block are each hidden with probability 0.15 per flight (fixed, not tuned). Three heads: minutes (L1), late ≥ 15 min (BCE), next-leg minutes (L1 on `next_label_ok` rows only); early stopping on the sum of the three validation parts. Any subset of the 4 modalities is one argument, plus `--no-destination` (every `x_d_` input and the destination slots). Experiment `phase4_fusion`; the code stops until `docs/learning_log.md` has the fusion rule (written before any fusion run) | A head trained on the Phase 3 per-flight embeddings of the training flights would learn from inputs made by networks that already saw those flights' labels (stacking leakage: the inputs look better on training rows than they will on new rows); training end to end avoids it. Text and radar hold no label and their encoders were chosen in Phase 3 by the encoder rule, so they stay frozen and cached. Modality dropout: the test months have missing radar (the April 2026 gap: 5,265 flights with a missing origin frame) while training almost never does (origin radar masked for 0.2 % of training flights); a fixed probability chooses nothing on validation. Limitation (fixed by the whole-source dropout, row below): the dropout hid the radar slots, not the radar numbers among the tabular inputs, which are also missing during the gap. Memory: the embedding tables stay one row per unit on the GPU (2.4 GB) and each flight keeps only 6 row numbers; a per-flight copy of the 6 slots would take about 25 GB. The Arrow join and the month-by-month sequences give arrays identical to the Phase 3 code (checked on train 2025-12 + validation) |
+| 2026-11 | **Fusion architecture: late fusion stays** (superseded by the whole-source dropout row below: with that dropout the rule picks cross-attention) (architecture part of the fusion rule, applied by code in notebook 06 §1 on seed 2026). Cross-attention − late fusion MAE −0.005 min, 95 % day-block interval [−0.024, +0.012]; gated − late fusion −0.007 [−0.027, +0.014]: neither interval is entirely below 0. Late fusion seed 2026: validation MAE 15.077, ROC-AUC 0.8175, next-leg MAE 16.148. Parts 2–4 use late fusion | Rule written in `docs/learning_log.md` before any fusion run. Reported, not part of the rule: at seeds 2027 and 2028 the challengers are also slightly lower (−0.013 to −0.030 min), every interval containing 0; averaged over the seeds they are 0.013–0.016 min below late fusion (under one second per flight), about the size of the seed-to-seed MAE spread (0.007 late, 0.018 cross-attention, 0.008 gated). Cross-attention takes 14–22 min of training per run vs 2.5–4.7 min. Gated weights: tabular 0.47–0.55, rotation 0.48–0.51 when present, text 0.03–0.07, radar 0.06–0.09. Same seed run twice gives slightly different numbers (MAE 15.083 vs 15.077): GPU training is not bit-reproducible |
+| 2026-11 | **Modality dropout hides a whole SOURCE, as in a real outage** (training only, probability 0.15 per flight, each block on its own draw, both sides at once): the radar block = the 2 radar slots + every tabular radar input (`x_o_radar_*`, `x_d_radar_*`); the text block = the 4 text slots + every tabular METAR and TAF input (`x_o_metar_*`, `x_d_metar_*`, `x_o_taf_*`, `x_d_taf_*`). A hidden input takes exactly the value Gold writes for a missing source (radar: `n_frames` 0 and every other radar number NULL; METAR: `metar_ok` False and every other METAR column NULL; TAF: `taf_covered` False and every other TAF column NULL, the kind included), encoded by the run's fitted TabularPrep (missing flags 1, training fills). Nothing is hidden at prediction time. The 9 part-1 runs were re-run (`p4_<arch>_s<seed>_v2`); the first ones are kept and tagged `superseded`. **Result: by the architecture rule, cross-attention replaces late fusion** (seed 2026: −0.029 min, 95 % day-block interval [−0.056, −0.001]; gated −0.008 [−0.029, +0.012]); parts 2–4 use cross-attention | A real outage removes the whole source: during the April 2026 radar gap (test months) the radar images AND every radar number are missing, and a METAR / TAF outage blanks both the text and the parsed numbers. Hiding only the slots taught the model a case that never happens (no image but radar numbers present), while the real case (radar numbers missing) appeared for about 0.2 % of training flights. Gold's missing values were read on the label_ok rows of the training and validation months (radar missing: 121,903 destination + 1,068 origin rows; METAR: 1,762; TAF: 22,336; origin METAR / TAF never missing), and the validation flights whose destination radar (9,217), METAR (114) or TAF (1,466) is really missing carry exactly the encoded values the dropout writes. Outage check on validation (all radar hidden on every flight, nothing retrained): the chosen cross-attention model goes from MAE 15.049 to 15.037 and ROC-AUC 0.8182 to 0.8179; the same architecture with the slots-only dropout loses 0.109 min and 0.0059. The whole-source dropout also lowered the MAE of every architecture a little (0.012–0.019 min, mean of 3 seeds). The decision is narrow: the gain (0.029 min) is smaller than late fusion's seed spread (0.033 min) and does not pass at seeds 2027 / 2028 (reported only); cross-attention trains in 14–23 min per run vs about 5 for late fusion |
+| 2026-11 | **Phase 4 part 2 runs: every modality combination, the run without destination weather and three whole-source removals, cross-attention, seeds 2026–2028, reported only.** `python -m src.models.ablation` runs one fusion at a time, each in its own process, seed 2026 for every configuration first (the plan's ablation rows first), then 2027, then 2028; a run whose `metrics.json` exists is skipped (resumable; a `STOP` file pauses it between two runs). New option `--drop-source radar\|text` (`FusionSpec.drop_sources`): a removed source loses its slots AND its tabular inputs (radar: the 10 `x_*_radar_*` inputs; text: the 48 METAR and TAF inputs), while leaving out the text or radar modality removes the slots only. The 3 all-modality runs of part 1 are reused: 54 new runs. A difference to the full fusion is called meaningful only if its 95 % day-block interval excludes 0 AND it is larger than the seed spread = the larger of the two models' MAE ranges over the three seeds | The rule says the combinations are reported, never used to choose, and that a difference counts only beyond the luck of the days and of the training run; it does not define the seed spread of a difference, so the larger of the two ranges is used (the stricter of the simple choices). "Without radar" in the plan's table can mean no radar images or no radar at all: both are measured. One process per run starts with a clean memory (peak 3.0–8.1 GB per run, about 9 GB free). Result (validation, `docs/results.md` §18): 54 runs in 13.9 h, none failed. Tabular + rotation (15.033 min, mean of 3 seeds) is level with all modalities (15.046); meaningful: without rotation +0.127, tabular only +0.111, text source removed +0.034, no weather source +0.049, and without radar slots −0.020 (better, just beyond the 0.018 spread); not meaningful: without text slots +0.003, radar source removed −0.012, no destination weather +0.030 (spread 0.036). Winter validation only (7 storm days): radar raises the storm-day predictions (12.4 vs 11.0 min) without ranking better |
+| 2026-11 | **XGBoost + compressed embeddings (production challenger):** one exact PCA per embedding table (METAR and TAF decoded-sentence MiniLM, radar ResNet18), fitted on the distinct units used by training flights only (each unit once; units sharing a cached text repeat its row), 16 components (fixed in advance), each direction's sign fixed; applied to the 6 slots = 96 inputs `x_pca_<slot>_<k>` next to the 82; a missing slot = NaN components. Same settings as `main_2024_2025` (minutes B10, chance C8, next leg B10), early stopping on validation, every training row; the training matrix is given to XGBoost in chunks of 500,000 rows (`boosting.FrameChunks`), float32 | A PCA fitted on validation units would use validation data to build an input. Chunks keep XGBoost from making a full float copy of 178 inputs × 4.56 M rows next to the table; on a hand-made check the chunked matrix gives the same model as one table. The 16 components keep 89.5 % (METAR), 80.5 % (TAF) and 79.2 % (radar) of the variance. Peak working set 16.0 GB (the depth-10 histograms grow with the number of inputs; Windows paged other programs out), 23 min. Result: MAE 15.234, ROC-AUC 0.8166, next-leg MAE 16.345, slightly worse than XGBoost on every score although the trees put 4–11 % of their split gain on the new inputs |
+| 2026-11 | **Production model: the equal-weight average of XGBoost (`main_2024_2025`) and the cross-attention fusion (`p4_cross_attention_s2026_v2`)** (production part of the fusion rule, applied by code in notebook 06 §3): minutes, chance of 15+ min and next-leg minutes averaged with weights 0.5 / 0.5 (`python -m src.models.production average`), with its own thresholds chosen on validation (best F1 0.295, cheapest cost 0.150) | Rule written in `docs/learning_log.md` before any fusion run: XGBoost stays unless a challenger's 95 % day-block interval of MAE(challenger) − MAE(XGBoost) on validation is entirely below 0; several passing → the lowest validation MAE. Fusion − XGBoost −0.160 min [−0.199, −0.115] (passes), XGBoost + compressed embeddings +0.024 [+0.013, +0.035] (does not), average −0.200 [−0.220, −0.179] (passes, lowest MAE 15.009). The average also ranks better than XGBoost beyond luck (ROC-AUC 0.8204 vs 0.8174, +0.0030 [+0.0024, +0.0035]) and has the lowest next-leg MAE (16.100), storm-day MAE (20.62) and cost (94.8 per 1,000 flights); XGBoost stays better calibrated (ECE 0.0060 vs 0.0072). The gain is small: 0.2 min per flight (1.3 % of XGBoost's MAE). Serving it needs both models |
+| 2026-11 | **Freeze before the test months: `results_dir/phase4_freeze.json`** (`python -m src.models.production freeze`, checked by `verify`): 81 models (4 Phase 2, 12 Phase 3 validation models, XGBoost + compressed embeddings, the average, 63 version-2 fusion runs), each with every file it needs and its SHA-256 (315 files, 306 MB), its validation thresholds (best F1, cheapest cost) and ECE, short settings, and the production flag; plus the hashes of the frozen encoder weights (MiniLM, ResNet18, EfficientNet-B0, ConvNeXt-Tiny, small CNN, radar scale), of the code, and the fusion rule text. Summer-window and superseded first-version runs are not listed | Every choice is made on validation and fixed before the test months are opened once (Golden rule 3, the fusion rule). The freeze refuses a missing run, a model scored outside the validation months, a summer or superseded run, or anything but one production model; a data test re-hashes every file. Part 3 builds the test-month units and caches with the same frozen encoders and scores all 81 models at once |
+| 2026-12 | **The test months were opened once, on 2026-12-01 at 13:12 (freeze: 10:52 the same day), and all 81 frozen models were scored on them with their frozen thresholds; nothing was retrained, tuned or re-chosen.** Order enforced by code: the freeze verifies; the part-3 code rebuilds the inputs of the last validation month and must match the frozen ones; the test-month units, MiniLM text caches, radar caches of the 4 frozen encoders (frozen radar scale) and rotation legs are built into a new folder (`<phase3_dir>/test_months/`); the freeze verifies again; every frozen model is re-scored on validation by the test scoring code and compared with its saved predictions; the one-time marker `results_dir/phase4_test_opened.json` is written before the first test row is read; the test results go to `results_dir/<run>/test/` (written once) with one MLflow run per model (experiment `phase4_test`). `allow_test=True` appears only in `data.py`, `test_inputs.py` and `test_scoring.py` | One look at the test months must stay one look (Golden rule 3, the fusion rule). The re-score proves that the scoring code is the frozen behaviour: 81 of 81 models bit-identical on validation, networks included, and the frozen thresholds give back every saved validation score exactly; the rebuilt validation month had identical units, rotation legs and embeddings, the 217 frozen input files were unchanged, the rotation legs of every test month had 0 mismatches with Gold. Result (184 days, 1,181,748 flights, 26.7 % late; `docs/results.md` §19): production average MAE 17.263 vs XGBoost 17.563 min (−0.300, 95 % day-block interval [−0.313, −0.288]), ROC-AUC 0.8450 vs 0.8422, the best calibration (ECE 0.0037) and the lowest cost (94.7 per 1,000 flights); the fusion alone 17.261 (average − fusion +0.003, within the noise). Cross-attention − late fusion −0.030 [−0.046, −0.012], as on validation. In summer every weather input together is worth 0.205 min (0.049 in winter) and the radar source and destination weather become meaningful, through the parsed numbers; the text and image embeddings still add nothing. Reported, never used to choose |
+| 2026-12 | **Error analysis on the test months (part 4) reads the Gold test rows, read-only.** `src/models/report_errors.py` is the fourth and last file allowed to lift the test lock (with `data.py`, `test_inputs.py`, `test_scoring.py`): it reads the saved test predictions, `phase4_test_flights.parquet` and a few Gold columns of the test months (local hour, buffer, previous leg, known delay, origin radar at `T_pred`; the BTS cause columns and the aircraft-swap details as analysis only), refuses before the one-time marker or if a frozen model has no test results, and never writes a file (a hand-made test snapshots every file around a full run; a scan finds no write call). Groups fixed in the code (storm / clear day, hub, month, morning before 12:00 / midday 12:00–16:59 / evening, buffer under 45 / 45–89 / 90+ min / no valid previous leg, previous-leg status, radar gap); every test flight falls in exactly one group of each (tested). Worst flights = largest absolute error of the production model, equal errors ordered by flight key; one reason per flight by a fixed order (event day, 60+ min known at `T_pred`, aircraft-swap pattern, largest BTS cause) | The test months are spent: describing where the frozen models fail cannot change a choice, and none is made (Golden rule 3). Describing the failures needs what the predictions files do not hold (the flight's situation at `T_pred` and, for analysis only, what BTS recorded after the flight). One read-only module keeps the test lock auditable. Result (`docs/results.md` §20): the average beats XGBoost in every month, hub, time of day, buffer length and previous-leg status (except the 493 flights without any previous leg, +0.03 within the noise), by 0.18–2.11 min; it is level with the fusion (+0.003). The 1.8 % of flights 3 h late or more cause 26.5 % of the error; the 20 worst left 26–73 h late (18 American Airlines), 14 after an airline problem and 6 with the aircraft-swap pattern, none with a delay known at `T_pred`. Radar helps on summer storm-day afternoons through the radar numbers (+0.32 min when the source is removed), not through the images |

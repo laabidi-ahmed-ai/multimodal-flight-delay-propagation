@@ -1,0 +1,97 @@
+# Project configuration (safe to commit: no secrets here)
+
+# Where ALL data is stored. Outside the repo and outside OneDrive.
+data_dir: C:/data/flight-delay
+
+# Departure hubs in scope (IATA codes)
+hubs: [ATL, ORD, DFW, DEN, LAX, JFK, CLT, LAS, PHX, SEA]
+
+# Study period. Scripts simply skip what is not published yet.
+period:
+  start: 2024-01-01   # training 2024-2025; test 2026
+  end: 2026-10-27
+
+# Airport codes that changed over time: {code seen in BTS: code known to airportsdata}.
+# Both codes are the same airport (same BTS AirportID), so they map to ONE station.
+airport_aliases:
+  DJT: PBI   # Palm Beach International: BTS uses PBI until Jul 2026, DJT from Aug 2026 (AirportID 14027)
+
+# IEM weather station ids to try FIRST for a station, keyed by its stations.csv (IATA) code.
+# Needed when IEM's archive does not follow the code: after the PBI -> DJT rename, IEM moved
+# the WHOLE Palm Beach METAR history to DJT (PBI/KPBI return nothing, even for 2025), but
+# split the TAF archive: KPBI until ~2026-07-09, KDJT after. Each TAF id is saved as its own
+# raw file (KPBI.csv, KDJT.csv); the two are merged in Silver (dedupe the overlap).
+weather_station_ids:
+  PBI: {metar: [DJT], taf: [KPBI, KDJT]}
+
+# Extra days of weather before the period start
+# (a flight on 1 Jan early morning needs the TAF issued on 31 Dec)
+weather_buffer_days: 2
+
+radar:
+  product: n0q        # n0q = high resolution (~2-5 MB/image) | n0r = low resolution (~0.3 MB)
+  # Square crop size in native pixels. 384 px x 0.005 deg ~ 213 km north-south,
+  # ~ 178 km east-west at ATL (longitude degrees shrink with latitude).
+  # 384 (not 256): a storm moving 40-50 km/h covers ~100 km in the 2 h between T_pred and
+  # departure; 256 px would see only ~+-70 km. Changing this value needs ALL crops redone.
+  crop_px: 384
+  frames_before_t_pred: 3   # hourly frames needed at and before T_pred
+  keep_national_days: [2025-07-15]   # national images kept on disk for debugging only
+  # Expected .wld georeference of the national image: [A, D, B, E, C, F] = pixel width (deg),
+  # 2 rotation terms, pixel height (deg, negative), upper-left lon, upper-left lat.
+  # Checked on 2024-01-01, 2025-07-15 and 2026-10-27 (n0q). download_radar stops if a .wld
+  # differs: crops would otherwise be cut at the wrong place without any error.
+  expected_wld: [0.005, 0.0, 0.0, -0.005, -126.0, 50.0]
+  # Expected national image size [rows, columns] on that grid: 27 deg / 0.005 x 61 deg / 0.005.
+  # download_radar stops if a PNG has another size (the .wld would no longer describe it).
+  expected_shape: [5400, 12200]
+
+# Prediction moment: scheduled departure minus this many hours
+t_pred_hours_before_departure: 2
+
+# Politeness towards the IEM servers (seconds between requests)
+iem_sleep_seconds: 1.0
+
+# ---- Keys below are not used by the ingest scripts (used from Phase 1-2 on) ----
+
+# Time-based split, never random (Golden rule 3). Model selection on validation only.
+split:
+  train: [2024-01-01, 2025-12-31]
+  validation: [2026-01-01, 2026-02-28]
+  test: [2026-03-01, 2026-10-27]   # touched ONCE, for the final numbers
+
+# Broken-chain rule (docs/project_plan.md section 5): max scheduled ground time (hours) between two
+# consecutive legs of the same tail before a new chain starts.
+# Chosen = 4 h on 2026-11-21 from notebook 01 section 9 (histogram valley at 4.0-4.5 h);
+# reason in docs/learning_log.md and docs/project_plan.md section 23.
+chain_break_ground_time_hours: 4
+
+# Minutes a report/image needs before it can really be used (a source is used only if <= T_pred - margin).
+# Margin = p95 of the measured delay rounded up to 5 min (METAR p95 6.2 min, TAF p95 1.1 min); radar 0 because
+# IEM writes 99.85 % of the images before their stamp, and each frame is also checked against its real
+# publication time (raw/radar_publish_times.parquet; docs/project_plan.md section 23). Decided 2026-11-24.
+availability_margin_minutes: {metar: 10, taf: 5, radar: 0}
+
+# Event days found in the data (daily cancellation share of hub departures), cause checked in
+# the news. KEPT in Gold, flagged in aux_event_day (analysis only, never a model input) and
+# reported: cancelled flights are not delay labels, so the flights left on those days are a
+# biased sample. No overlap allowed (one name per day).
+event_days:
+  - {name: it_outage_2024, first_day: 2024-07-19, last_day: 2024-07-23}      # CrowdStrike / Windows outage; Delta worst hit
+  - {name: shutdown_faa_cuts_2025, first_day: 2025-11-07, last_day: 2025-11-14}  # FAA-ordered flight cuts, government shutdown
+  - {name: winter_storm_2026_01, first_day: 2026-01-24, last_day: 2026-01-27}    # winter storm (VALIDATION period)
+
+# Cost-style metric (docs/project_plan.md section 12). STATED ASSUMPTIONS, not real airline figures:
+# cite a source or run a sensitivity analysis before reporting any cost.
+cost_missed_delay: 1.0    # relative cost of a delay the model did not flag
+cost_false_alarm: 0.2     # relative cost of an unnecessary action
+
+# Phase 2 models (src/models/): MLflow runs and saved results live under data_dir, never in the repo.
+# MLflow 3.17 keeps the file store only behind MLFLOW_ALLOW_FILE_STORE=true (src/models/tracking.py
+# sets it); `mlflow migrate-filestore` can move the runs to a database later without loss.
+mlflow_tracking_uri: file:///C:/data/flight-delay/mlruns
+results_dir: C:/data/flight-delay/results
+
+# Phase 3 (src/models/units.py, embed.py, radar_cnn.py): the unit keys of every flight and the
+# embedding caches of the frozen encoders (computed once per unit). Under data_dir, never in the repo.
+phase3_dir: C:/data/flight-delay/phase3
