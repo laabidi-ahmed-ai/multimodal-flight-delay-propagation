@@ -209,8 +209,7 @@ If an aircraft's next leg does not start where the previous one ended (e.g. an i
 
 ## Results
 
-**Phase 2 baselines, validation only** (January–February 2026, 333,366 hub departures; the test
-months stay locked until Phase 4). Details: [docs/results.md](docs/results.md).
+**Phase 2 baselines, validation only** (January–February 2026, 333,366 hub departures; the test months are not used here: they are scored once, in notebook 06, and their results are in "Final results" below). Details: [docs/results.md](docs/results.md).
 
 | Model | MAE (min) | ROC-AUC (delay ≥ 15 min) |
 |---|---|---|
@@ -322,21 +321,31 @@ cheapest threshold, both frozen on validation.
 hub and at every time of day, and it is level with the fusion alone (+0.003 min). Its weak spots
 are the flights where little is known 2 hours before departure: flights without a valid previous
 leg (MAE 30.0 min vs 12.6 with a normal buffer), morning flights (ROC-AUC 0.785) and JFK (0.809).
-The 1.8 % of flights that leave 3 hours late or more cause 26.5 % of the error, and the
-predictions stop near one hour for them. The 20 worst flights left 26–73 hours late (18 of them
-American Airlines) after an airline problem or an aircraft swap that no input could show in
-advance. Radar helps on summer storm-day afternoons through the radar numbers (+0.32 min when
-removed), not through the images. Details: [docs/results.md](docs/results.md) §20 and notebook 07.
+The 1.8 % of flights that leave 3 hours late or more cause 26.5 % of the error. The model often
+sees that they are at risk (it raises an alert, meaning 15+ min late, on 82 % of them, against
+15.8 % of the on-time flights), but it cannot see how late they will be: its predictions stop
+near one hour. The 20 worst flights left 26–73 hours late (18 of them American Airlines); 6 had
+an alert, and none had an hour or more of delay already known. Radar helps on summer storm-day
+afternoons through the radar numbers (+0.32 min when removed), not through the images. Details:
+[docs/results.md](docs/results.md) §20 and notebook 07.
 
 ---
 
 ## Demo
 
-*To be completed (Phases 5–6).*
+### Demo (replay)
+
+```bash
+.venv\Scripts\python.exe -m streamlit run app/streamlit_app.py
+```
+
+Pick a hub, a date of the test months (March–August 2026) and one of its flights. The page shows what the frozen production model predicted 2 hours before departure (chance of a 15+ min delay, coloured with the thresholds frozen on validation, the expected delay and the aircraft's next flight) next to what really happened, together with the weather text and radar images the model had at that moment. The app only reads saved results: nothing is trained or scored live. The first load takes about a minute and about 2.5 GB of memory. It needs the data folder and the saved Phase 4 results.
+
+### Planned (Phases 5–6)
 
 | Mode | What it shows |
 |---|---|
-| **Replay** | A real stormy day in 2026: predictions side by side with what actually happened |
+| **Replay** | A real stormy day in 2026: predictions side by side with what actually happened (first version above) |
 | **Live** | Today's real weather and radar, with a flight entered by the user |
 | **Propagation map** | Interactive US map: an aircraft's chain of flights coloured from green to red as the predicted delay spreads |
 
@@ -464,7 +473,7 @@ This project extends that line of work by:
 - **Labels arrive monthly.** BTS publishes delays a few months later, so retraining is monthly at best; live mode uses today's weather with a user-entered flight.
 - **No air traffic control programmes.** Historical ground stops and ground delay programmes are not freely available.
 - **Weather is not the main delay cause on most days.** Radar helps mostly on summer storm-day afternoons, through the radar numbers; the radar images add nothing measurable.
-- **Very long delays cannot be foreseen 2 hours ahead.** Flights 3 hours late or more are 1.8 % of the test flights but 26.5 % of the error; the predictions stay near one hour for them.
+- **The size of very long delays cannot be foreseen 2 hours ahead.** Flights 3 hours late or more are 1.8 % of the test flights but 26.5 % of the error; the model raises an alert on 82 % of them, but its predictions stay near one hour.
 - **Research prototype.** Not a certified operational system.
 
 ---
