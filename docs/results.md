@@ -1208,9 +1208,11 @@ XGBoost in every month, at every hub, at every time of day, on storm and clear d
 buffer length and during the radar gap, by 0.18 to 2.11 min. It is level with the fusion alone on
 the test months (+0.003 min [−0.013, +0.016]). Its errors sit on the flights where little is known
 2 h before departure, and above all on the few that leave hours late: the 1.8 % of flights 3 h
-late or more cause 26.5 % of the error, and the predictions stop near one hour for them. The 20
-worst flights left 26–73 h late; 18 are American Airlines flights, and no input known at `T_pred`
-pointed to them.
+late or more cause 26.5 % of the error. The model often sees that they are at risk (it raises an
+alert on 82.0 % of them, against 15.8 % of the on-time flights), but it cannot see how late they
+will be: the predictions stop near one hour. The 20 worst flights left 26–73 h late; 18 are
+American Airlines flights, 6 had an alert, and none had 60 min or more of delay known at
+`T_pred`.
 
 **How it was done.** `notebooks/07_error_analysis.ipynb` and `src/models/report_errors.py` read
 the saved test predictions (`results_dir/<run>/test/`), `results_dir/phase4_test_flights.parquet`
@@ -1318,56 +1320,62 @@ difference means removing radar makes the MAE worse. Strong echoes = 40 dBZ or m
   them (real mean 98 and 340 min).
 
 **The 20 worst flights of the production model** (largest absolute error; equal errors ordered by
-flight key, so the list is reproducible). Known at `T_pred` = what the inputs said about the
+flight key, so the list is reproducible). Chance / alert = the model's chance of a delay of
+15 min or more, and whether it reaches the best-F1 threshold frozen on validation (0.295): an
+alert means "late", not "hours late". Known at `T_pred` = what the inputs said about the
 aircraft (+ the swap pattern, analysis only); BTS causes = filled after the flight, analysis only;
 reason = the first that applies of: event day, a delay of 60 min or more known at `T_pred`, the
 aircraft-swap pattern of the previous link, the largest BTS cause.
 
-| # | Flight (local hour) | Real / predicted (min) | Known at `T_pred` | BTS causes (min) | Reason |
-|---|---|---|---|---|---|
-| 1 | 25 Aug AA 1404 DEN-PHX 08h | 4,380 / −3 | long stop before (8.5 h), nothing known | airline 4,380, air traffic system 1 | airline problem after `T_pred` |
-| 2 | 31 Jul AA 2922 SEA-ORD 06h | 3,143 / −3 | swap pattern: legs overlap | airline 2,872, late aircraft 271 | aircraft swap pattern |
-| 3 | 30 Apr AA 767 SEA-DFW 11h | 2,595 / 35 | previous leg in the air, +37 min | airline 2,543, late aircraft 52 | airline problem after `T_pred` |
-| 4 | 28 Jul AA 683 JFK-MIA 13h | 2,044 / 30 | swap pattern: previous leg ended at another airport | late aircraft 2,003, airline 9 | aircraft swap pattern |
-| 5 | 09 May AA 3222 ATL-PHL 07h | 2,001 / −2 | long stop before (9.0 h), nothing known | airline 2,001, air traffic system 8 | airline problem after `T_pred` |
-| 6 | 25 Apr AA 1647 DEN-ORD 10h | 1,958 / −0 | previous leg in the air, −5 min | airline 1,958, air traffic system 1 | airline problem after `T_pred` |
-| 7 | 18 Jul OO 6324 SEA-LAX 14h | 1,910 / 8 | swap pattern: previous leg ended at another airport | airline 1,910, air traffic system 52 | aircraft swap pattern |
-| 8 | 21 Apr AA 1816 ATL-DFW 11h | 1,892 / −1 | previous leg in the air, −5 min | airline 1,868 | airline problem after `T_pred` |
-| 9 | 31 Mar AA 1444 JFK-CLT 07h | 1,817 / −5 | long stop before (11.5 h), nothing known | airline 1,792 | airline problem after `T_pred` |
-| 10 | 21 May AA 3249 ATL-DFW 11h | 1,816 / 1 | previous leg in the air, +6 min | airline 1,815, air traffic system 21 | airline problem after `T_pred` |
-| 11 | 26 Mar AA 654 LAS-DFW 07h | 1,807 / −4 | long stop before (10.8 h), nothing known | airline 1,807, air traffic system 16 | airline problem after `T_pred` |
-| 12 | 15 Aug AA 663 PHX-KOA 10h | 1,801 / 0 | swap pattern: previous leg ended at another airport | late aircraft 1,431, weather 370 | aircraft swap pattern |
-| 13 | 31 Jul AA 1667 SEA-DFW 07h | 1,741 / −2 | long stop before (7.3 h), nothing known | airline 1,731 | airline problem after `T_pred` |
-| 14 | 28 Jun AA 2748 SEA-DFW 05h | 1,739 / −3 | long stop before (4.2 h), nothing known | airline 1,731 | airline problem after `T_pred` |
-| 15 | 29 Apr AA 2021 DEN-ORD 17h | 1,697 / 27 | previous leg in the air, +19 min | airline 1,628, late aircraft 42 | airline problem after `T_pred` |
-| 16 | 14 Aug AA 573 DEN-CLT 06h | 1,665 / −4 | swap pattern: previous leg ended at another airport | airline 1,665, air traffic system 65 | aircraft swap pattern |
-| 17 | 06 Jul AA 1356 ATL-DFW 16h | 1,725 / 57 | swap pattern: previous leg ended at another airport | late aircraft 1,678, airline 45 | aircraft swap pattern |
-| 18 | 27 Apr OH 5051 ATL-DCA 10h | 1,642 / −5 | previous leg in the air, −4 min | airline 1,639 | airline problem after `T_pred` |
-| 19 | 01 Mar AA 2258 LAS-ORD 06h | 1,585 / −4 | long stop before (5.6 h), nothing known | airline 794, late aircraft 779 | airline problem after `T_pred` |
-| 20 | 17 May AA 600 ORD-RDU 20h | 1,586 / 5 | previous leg in the air, −6 min | airline 1,586, air traffic system 13 | airline problem after `T_pred` |
+| # | Flight (local hour) | Real / predicted (min) | Chance / alert | Known at `T_pred` | BTS causes (min) | Reason |
+|---|---|---|---|---|---|---|
+| 1 | 25 Aug AA 1404 DEN-PHX 08h | 4,380 / −3 | 0.13 / no | long stop before (8.5 h), nothing known | airline 4,380, air traffic system 1 | airline problem after `T_pred` |
+| 2 | 31 Jul AA 2922 SEA-ORD 06h | 3,143 / −3 | 0.10 / no | swap pattern: legs overlap | airline 2,872, late aircraft 271 | aircraft swap pattern |
+| 3 | 30 Apr AA 767 SEA-DFW 11h | 2,595 / 35 | 0.88 / yes | previous leg in the air, +37 min | airline 2,543, late aircraft 52 | airline problem after `T_pred` |
+| 4 | 28 Jul AA 683 JFK-MIA 13h | 2,044 / 30 | 0.56 / yes | swap pattern: previous leg ended at another airport | late aircraft 2,003, airline 9 | aircraft swap pattern |
+| 5 | 09 May AA 3222 ATL-PHL 07h | 2,001 / −2 | 0.12 / no | long stop before (9.0 h), nothing known | airline 2,001, air traffic system 8 | airline problem after `T_pred` |
+| 6 | 25 Apr AA 1647 DEN-ORD 10h | 1,958 / −0 | 0.12 / no | previous leg in the air, −5 min | airline 1,958, air traffic system 1 | airline problem after `T_pred` |
+| 7 | 18 Jul OO 6324 SEA-LAX 14h | 1,910 / 8 | 0.42 / yes | swap pattern: previous leg ended at another airport | airline 1,910, air traffic system 52 | aircraft swap pattern |
+| 8 | 21 Apr AA 1816 ATL-DFW 11h | 1,892 / −1 | 0.16 / no | previous leg in the air, −5 min | airline 1,868 | airline problem after `T_pred` |
+| 9 | 31 Mar AA 1444 JFK-CLT 07h | 1,817 / −5 | 0.06 / no | long stop before (11.5 h), nothing known | airline 1,792 | airline problem after `T_pred` |
+| 10 | 21 May AA 3249 ATL-DFW 11h | 1,816 / 1 | 0.16 / no | previous leg in the air, +6 min | airline 1,815, air traffic system 21 | airline problem after `T_pred` |
+| 11 | 26 Mar AA 654 LAS-DFW 07h | 1,807 / −4 | 0.10 / no | long stop before (10.8 h), nothing known | airline 1,807, air traffic system 16 | airline problem after `T_pred` |
+| 12 | 15 Aug AA 663 PHX-KOA 10h | 1,801 / 0 | 0.26 / no | swap pattern: previous leg ended at another airport | late aircraft 1,431, weather 370 | aircraft swap pattern |
+| 13 | 31 Jul AA 1667 SEA-DFW 07h | 1,741 / −2 | 0.13 / no | long stop before (7.3 h), nothing known | airline 1,731 | airline problem after `T_pred` |
+| 14 | 28 Jun AA 2748 SEA-DFW 05h | 1,739 / −3 | 0.10 / no | long stop before (4.2 h), nothing known | airline 1,731 | airline problem after `T_pred` |
+| 15 | 29 Apr AA 2021 DEN-ORD 17h | 1,697 / 27 | 0.87 / yes | previous leg in the air, +19 min | airline 1,628, late aircraft 42 | airline problem after `T_pred` |
+| 16 | 14 Aug AA 573 DEN-CLT 06h | 1,665 / −4 | 0.10 / no | swap pattern: previous leg ended at another airport | airline 1,665, air traffic system 65 | aircraft swap pattern |
+| 17 | 06 Jul AA 1356 ATL-DFW 16h | 1,725 / 57 | 0.73 / yes | swap pattern: previous leg ended at another airport | late aircraft 1,678, airline 45 | aircraft swap pattern |
+| 18 | 27 Apr OH 5051 ATL-DCA 10h | 1,642 / −5 | 0.08 / no | previous leg in the air, −4 min | airline 1,639 | airline problem after `T_pred` |
+| 19 | 01 Mar AA 2258 LAS-ORD 06h | 1,585 / −4 | 0.08 / no | long stop before (5.6 h), nothing known | airline 794, late aircraft 779 | airline problem after `T_pred` |
+| 20 | 17 May AA 600 ORD-RDU 20h | 1,586 / 5 | 0.30 / yes | previous leg in the air, −6 min | airline 1,586, air traffic system 13 | airline problem after `T_pred` |
 
-- **Two reasons cover all 20:** an airline problem after `T_pred` (14 flights, median 30 h late:
-  the previous leg was flying on time or the aircraft had a long stop, and BTS later blamed the
-  airline) and the aircraft-swap pattern (6 flights, median 31 h; in 3 of them BTS blames a late
-  aircraft). None had a delay of 60 min or more known at `T_pred`, none fell on an event day (no
-  event day lies in the test months), and weather was never the main cause.
+- **The model raised an alert on 6 of the 20** (chance 0.30–0.88): 3 of the 14 airline problems
+  and 3 of the 6 swap patterns. Two of these flights had a previous leg that had already left late
+  (+37 min, AA 767; +19 min, AA 2021). None had 60 min or more of delay known at `T_pred`.
+- **Two reasons cover all 20:** an airline problem after `T_pred` (14 flights, median 30 h late;
+  BTS later blamed the airline) and the aircraft-swap pattern (6 flights, median 31 h; in 3 of
+  them BTS blames a late aircraft). None fell on an event day (no event day lies in the test
+  months), and weather was never the main cause.
 - **American Airlines** runs 20.8 % of the test flights but 36.8 % of the flights 6 h or more late,
   and 18 of the 20 worst. BTS records these flights as very long delays, not as cancellations, so
   they keep a delay label.
 
 **What can be foreseen 2 h before departure?**
 
-| Real delay | Flights (share) | Share of the error (%) | Mean real delay | Mean prediction (avg / XGB / fusion) | 60+ min known at `T_pred` (%) | Swap pattern (%) |
-|---|---|---|---|---|---|---|
-| On time (under 15 min) | 866,211 (73.3 %) | 25.3 | −2.2 | 1.0 / 1.8 / 0.3 | 3.2 | 2.5 |
-| 15–59 min | 199,448 (16.9 %) | 20.3 | 31.6 | 18.3 / 18.7 / 17.9 | 11.4 | 10.9 |
-| 1–3 h | 95,030 (8.0 %) | 27.9 | 99.3 | 44.4 / 43.5 / 45.3 | 27.1 | 25.6 |
-| 3–6 h | 16,631 (1.4 %) | 14.4 | 236.5 | 60.4 / 57.5 / 63.2 | 24.1 | 35.7 |
-| 6 h or more | 4,428 (0.4 %) | 12.1 | 602.3 | 44.9 / 43.6 / 46.2 | 17.7 | 42.6 |
+| Real delay | Flights (share) | Share of the error (%) | Mean real delay | Mean prediction (avg / XGB / fusion) | Alert raised (%) | 60+ min known at `T_pred` (%) | Swap pattern (%) |
+|---|---|---|---|---|---|---|---|
+| On time (under 15 min) | 866,211 (73.3 %) | 25.3 | −2.2 | 1.0 / 1.8 / 0.3 | 15.8 | 3.2 | 2.5 |
+| 15–59 min | 199,448 (16.9 %) | 20.3 | 31.6 | 18.3 / 18.7 / 17.9 | 63.3 | 11.4 | 10.9 |
+| 1–3 h | 95,030 (8.0 %) | 27.9 | 99.3 | 44.4 / 43.5 / 45.3 | 80.8 | 27.1 | 25.6 |
+| 3–6 h | 16,631 (1.4 %) | 14.4 | 236.5 | 60.4 / 57.5 / 63.2 | 83.9 | 24.1 | 35.7 |
+| 6 h or more | 4,428 (0.4 %) | 12.1 | 602.3 | 44.9 / 43.6 / 46.2 | 75.0 | 17.7 | 42.6 |
 
-- **The 1.8 % of flights 3 h late or more cause 26.5 % of the error.** The predictions grow with the
-  real delay up to the 3–6 h flights (about 60 min predicted), then fall back: flights 12 h or more
-  late get about 42 min against a real 939. Only 18–24 % of these flights had a delay of 60 min or
+- **The 1.8 % of flights 3 h late or more cause 26.5 % of the error.** The model often sees that
+  they are at risk: it raises an alert on 82.0 % of the 21,059, against 15.8 % of the on-time
+  flights. It cannot see how late they will be: the predictions grow with the real delay up to the
+  3–6 h flights (about 60 min predicted), then fall back: flights 12 h or more late get about
+  42 min against a real 939. Only 18–24 % of these flights had a delay of 60 min or
   more known at `T_pred`; 36–43 % show the swap pattern, which the inputs cannot see by design.
 - **A known delay does not carry over in full:** for the 8,010 flights whose aircraft was already
   3 h or more late at `T_pred` (352 min on average), the real delay has a median of 53 min (mean
@@ -1392,10 +1400,10 @@ aircraft-swap pattern of the previous link, the largest BTS cause.
 - The alert thresholds were chosen on validation (21.4 % late) and used unchanged on the test
   months (26.7 % late); a threshold re-tuned on summer data could do better, but would be a test
   choice.
-- Very long delays are out of reach 2 h before departure: the 1.8 % of test flights 3 h late or
-  more cause 26.5 % of the error, and the predictions stay near one hour for them (§20). BTS also
-  keeps flights that leave a day or more late as delays (26–73 h among the 20 worst), which no
-  input at `T_pred` can foresee.
+- The size of very long delays is out of reach 2 h before departure: the 1.8 % of test flights 3 h
+  late or more cause 26.5 % of the error; the model raises an alert on 82.0 % of them, but the
+  predictions stay near one hour (§20). BTS also keeps flights that leave a day or more late as
+  delays (26–73 h among the 20 worst): the inputs can show a risk, not a delay of that size.
 
 ---
 

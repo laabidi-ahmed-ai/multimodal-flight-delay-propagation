@@ -214,6 +214,31 @@ def test_what_was_known_at_t_pred():
     assert k(_row(x_prev_status="no previous leg")) == "no previous leg"
 
 
+# ---- alerts of the production model --------------------------------------------------------------
+
+def test_the_alert_columns_follow_the_threshold():
+    threshold = 0.3
+    f = flights(9)
+    f["y_dep_delay"] = [0.0, 0.0, 0.0, 0.0, 20.0, 20.0, 90.0, 200.0, 400.0]
+    # equal to the threshold = an alert; just below = none
+    f["late_average"] = [0.3, 0.1, 0.2, np.nextafter(0.3, 0), 0.9, 0.3, 0.31, 0.95, 0.29]
+    f["late_xgboost"] = f["late_fusion"] = 1.0        # only the production model raises alerts
+    f["aux_prev_break_reason_sched"] = None
+    for column, value in (("id_airline", "AA"), ("id_flight_number", 1.0), ("id_dest", "DFW"),
+                          ("aux_buffer_min_sched", np.nan), ("x_prev_dep_delay", 0.0),
+                          ("x_prev_arr_delay", 0.0), ("x_prev_known_min_delay", 0.0),
+                          *((c, 0.0) for c in report_errors.CAUSES)):
+        f[column] = value
+
+    sizes = report_errors.delay_size_table(f, threshold)["alert raised (%)"]
+    assert sizes.to_dict() == {"on time (under 15 min)": 25.0, "15-59 min": 100.0,
+                               "1-3 h": 100.0, "3-6 h": 100.0, "6 h or more": 0.0}
+
+    column = report_errors.worst_table(f, threshold)["chance of 15+ min / alert"]
+    assert list(column) == ["0.30 / yes", "0.10 / no", "0.20 / no", "0.30 / no", "0.90 / yes",
+                            "0.30 / yes", "0.31 / yes", "0.95 / yes", "0.29 / no"]
+
+
 # ---- the module reads the test months only after the marker, and never writes ------------------
 
 WRITE_CALLS = (r"\.to_parquet\(", r"\.to_csv\(", r"\.to_pickle\(", r"\.to_json\(",
@@ -304,10 +329,10 @@ def test_report_errors_never_writes(tmp_path):
     report_errors.radar_push_table(cfg, got, preds)
     report_errors.storm_delay_facts(cfg, got)
     worst = report_errors.worst_flights(got)
-    report_errors.worst_table(worst)
+    report_errors.worst_table(worst, 0.3)
     report_errors.reason_counts(worst)
     report_errors.airline_table(got, worst)
-    report_errors.delay_size_table(got)
+    report_errors.delay_size_table(got, 0.3)
     report_errors.known_delay_outcomes(got)
     report_errors.delay_size_chart(got)
     assert _snapshot(tmp_path) == before          # nothing written, nothing changed or added

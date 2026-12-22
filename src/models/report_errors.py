@@ -5,6 +5,7 @@ Reads, never writes:
   src/models/test_scoring.py) and, for the radar comparison with winter, their saved validation
   predictions;
 - <results_dir>/phase4_test_flights.parquet (storm day and radar gap of every test flight);
+- the production model's thresholds from the freeze (<results_dir>/phase4_freeze.json);
 - the Gold rows of the test months: a few inputs (local hour, buffer, previous leg, delay known
   at T_pred, origin radar at T_pred), the labels and analysis-only columns (BTS cause columns,
   aircraft-swap details, event days) to describe the flights.
@@ -127,6 +128,25 @@ def analysis_frame(cfg: dict | None = None) -> pd.DataFrame:
                           out["y_dep_delay"].to_numpy("float64")):
         raise ValueError("Gold and the saved test predictions disagree on the label")
     return out.drop(columns="y_dep_delay_gold")
+
+
+def production_thresholds(cfg: dict | None = None) -> dict:
+    """{'best_f1', 'cheapest_cost', 'run', 'label'} of the production model, from the freeze."""
+    freeze = production.read_freeze(cfg or load_config())
+    entries = [e for e in freeze["models"] if e.get("production")]
+    if len(entries) != 1:
+        raise ValueError(f"the freeze lists {len(entries)} production models, not one")
+    entry = entries[0]
+    return {"best_f1": float(entry["thresholds"]["best_f1"]),
+            "cheapest_cost": float(entry["thresholds"]["cheapest_cost"]),
+            "run": entry["run"], "label": entry["label"]}
+
+
+def alert_raised(f: pd.DataFrame, threshold: float) -> np.ndarray:
+    """True where the production model raises an alert: its chance of a delay of 15 minutes or
+    more reaches `threshold` (the frozen best-F1 threshold; an equal chance counts, as in
+    metrics.at_threshold). An alert says "late", not how late."""
+    return f["late_average"].to_numpy(dtype="float64") >= threshold
 
 
 # ---- groups: every flight in exactly one group --------------------------------------------------
@@ -557,11 +577,13 @@ def reason(row) -> str:
             "late aircraft": REASONS[5]}.get(top, REASONS[6])
 
 
-def worst_table(worst: pd.DataFrame) -> pd.DataFrame:
-    """One line per worst flight: the flight, real and predicted delay (production model), what
-    was known at T_pred, the BTS causes (analysis only) and the reason."""
+def worst_table(worst: pd.DataFrame, threshold: float) -> pd.DataFrame:
+    """One line per worst flight: the flight, real and predicted delay (production model), its
+    chance of a 15+ min delay and whether it raised an alert (alert_raised), what was known at
+    T_pred, the BTS causes (analysis only) and the reason."""
+    alerts = alert_raised(worst, threshold)
     rows = []
-    for i, r in worst.iterrows():
+    for (i, r), alert in zip(worst.iterrows(), alerts, strict=True):
         causes = ", ".join(f"{name} {minutes:,.0f}" for name, minutes in bts_causes(r)[:2])
         rows.append({"#": i + 1,
                      "flight (local hour)": f"{r['id_date']:%d %b} {r['id_airline']} "
@@ -569,6 +591,8 @@ def worst_table(worst: pd.DataFrame) -> pd.DataFrame:
                                             f"{r['id_dest']} {r['x_dep_hour_local']:02.0f}h",
                      "real / predicted (min)": f"{r['y_dep_delay']:,.0f} / "
                                                f"{r['pred_average']:.0f}",
+                     "chance of 15+ min / alert": f"{r['late_average']:.2f} / "
+                                                  f"{'yes' if alert else 'no'}",
                      "known at T_pred": known_text(r),
                      "BTS causes, min (analysis only)": causes or "none recorded",
                      "reason": reason(r)})
@@ -603,13 +627,15 @@ def airline_table(f: pd.DataFrame, worst: pd.DataFrame, top: int = 5) -> pd.Data
 
 # ---- what can be foreseen 2 hours before departure? ---------------------------------------------
 
-def delay_size_table(f: pd.DataFrame) -> pd.DataFrame:
+def delay_size_table(f: pd.DataFrame, threshold: float) -> pd.DataFrame:
     """Flights by real delay: count (share), share of the production model's total error, mean
-    real delay, mean prediction of the three models, share with 60+ min already known at T_pred,
-    share with the aircraft-swap pattern."""
+    real delay, mean prediction of the three models, share for which the production model raised
+    an alert (alert_raised), share with 60+ min already known at T_pred, share with the
+    aircraft-swap pattern."""
     y = f["y_dep_delay"].to_numpy(dtype="float64")
     labels = delay_bins(y)
     err = _errors(f)
+    alert = alert_raised(f, threshold)
     known = np.nan_to_num(f["x_chain_max_known_delay"].to_numpy(dtype="float64"),
                           nan=-np.inf) >= KNOWN_BIG
     swap = f["aux_prev_break_reason_sched"].astype(str).isin(SWAP_REASONS).to_numpy()
@@ -625,6 +651,7 @@ def delay_size_table(f: pd.DataFrame) -> pd.DataFrame:
                        "mean real delay": round(y[keep].mean(), 1),
                        f"mean prediction ({THREE})": _three(
                            {m: f[f"pred_{m}"].to_numpy()[keep].mean() for m in err}, 1),
+                       "alert raised (%)": round(100 * alert[keep].mean(), 1),
                        f"{KNOWN_BIG}+ min known at T_pred (%)": round(100 * known[keep].mean(),
                                                                       1),
                        "swap pattern (%)": round(100 * swap[keep].mean(), 1)}
