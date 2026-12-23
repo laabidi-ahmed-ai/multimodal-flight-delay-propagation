@@ -474,6 +474,7 @@ This project extends that line of work by:
 - **No air traffic control programmes.** Historical ground stops and ground delay programmes are not freely available.
 - **Weather is not the main delay cause on most days.** Radar helps mostly on summer storm-day afternoons, through the radar numbers; the radar images add nothing measurable.
 - **The size of very long delays cannot be foreseen 2 hours ahead.** Flights 3 hours late or more are 1.8 % of the test flights but 26.5 % of the error; the model raises an alert on 82 % of them, but its predictions stay near one hour.
+- **The tail number carries some hindsight.** BTS gives the aircraft that really flew, so a swap decided after `T_pred` can show up as a broken link. Without the flights that show this pattern (6.4 %), the ROC-AUC is 0.835 instead of 0.845; the gain over XGBoost stays at 0.30 min.
 - **Research prototype.** Not a certified operational system.
 
 ---

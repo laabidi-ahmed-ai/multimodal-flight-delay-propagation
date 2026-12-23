@@ -67,6 +67,7 @@ CAUSES = {"aux_CarrierDelay": "airline", "aux_WeatherDelay": "weather",
           "aux_LateAircraftDelay": "late aircraft"}
 # break reasons of the previous link that mostly mean an aircraft swap (docs/project_plan.md §23)
 SWAP_REASONS = ("ground_too_short", "airport_mismatch")
+VERY_LATE = 180               # minutes: "3 hours late or more"
 
 
 # ---- reading ------------------------------------------------------------------------------------
@@ -147,6 +148,12 @@ def alert_raised(f: pd.DataFrame, threshold: float) -> np.ndarray:
     more reaches `threshold` (the frozen best-F1 threshold; an equal chance counts, as in
     metrics.at_threshold). An alert says "late", not how late."""
     return f["late_average"].to_numpy(dtype="float64") >= threshold
+
+
+def swap_pattern(f: pd.DataFrame) -> np.ndarray:
+    """True where the link to the previous leg has the aircraft-swap pattern (SWAP_REASONS).
+    Analysis only: the inputs say "broken link", never why."""
+    return f["aux_prev_break_reason_sched"].astype(str).isin(SWAP_REASONS).to_numpy()
 
 
 # ---- groups: every flight in exactly one group --------------------------------------------------
@@ -509,9 +516,10 @@ def next_delay_table(f: pd.DataFrame, n_boot: int = N_BOOT) -> pd.DataFrame:
 
 # ---- the worst flights --------------------------------------------------------------------------
 
+# the BTS causes say what delayed the flight, not when the problem started
 REASONS = ("event day", "delay already known at T_pred", "aircraft swap pattern",
-           "weather or air traffic after T_pred", "airline problem after T_pred",
-           "late aircraft after T_pred", "other or no cause recorded")
+           "weather or air traffic (BTS cause)", "airline problem (BTS cause)",
+           "late aircraft (BTS cause)", "other or no cause recorded")
 KNOWN_BIG = 60                # minutes known at T_pred that a model should not miss
 
 
@@ -638,7 +646,7 @@ def delay_size_table(f: pd.DataFrame, threshold: float) -> pd.DataFrame:
     alert = alert_raised(f, threshold)
     known = np.nan_to_num(f["x_chain_max_known_delay"].to_numpy(dtype="float64"),
                           nan=-np.inf) >= KNOWN_BIG
-    swap = f["aux_prev_break_reason_sched"].astype(str).isin(SWAP_REASONS).to_numpy()
+    swap = swap_pattern(f)
     total = err["average"].sum()
     rows = {}
     for group in labels.categories:
@@ -715,3 +723,42 @@ def delay_size_chart(f: pd.DataFrame, model: str = "average"):
     fig.tight_layout()
     plt.close(fig)
     return fig
+
+
+# ---- does the tail number give the model hindsight? ---------------------------------------------
+
+def swap_table(f: pd.DataFrame, threshold: float, n_boot: int = N_BOOT) -> pd.DataFrame:
+    """The scores with and without the flights whose previous link has the aircraft-swap pattern.
+
+    BTS Tail_Number is the aircraft that really flew. A swap decided after T_pred can therefore
+    reach the inputs as a broken link: hindsight that a real system would not have. Per group:
+    flights, late share, mean chance given by the production model, MAE and ROC-AUC of the
+    production model and XGBoost, their MAE difference [95 % interval], and the share of the
+    flights 3 h late or more for which the production model raised an alert (alert_raised)."""
+    y = f["y_dep_delay"].to_numpy(dtype="float64")
+    y15 = f["y_dep_del15"].to_numpy(dtype="float64")
+    chance = {m: f[f"late_{m}"].to_numpy(dtype="float64") for m in ("average", "xgboost")}
+    err, days, alert = _errors(f), f["id_date"].to_numpy(), alert_raised(f, threshold)
+    swap = swap_pattern(f)
+    broken = (f["x_prev_status"].astype(str) == "broken link").to_numpy()
+    groups = (("every test flight", np.ones(len(f), dtype=bool)),
+              ("without the swap pattern", ~swap), ("swap pattern only", swap),
+              ("other broken links", broken & ~swap))
+    rows = {}
+    for group, keep in groups:
+        if not keep.any():
+            continue
+        very_late = _mean(alert[keep & (y >= VERY_LATE)])
+        rows[group] = {
+            "flights": f"{keep.sum():,}", "late (%)": f"{100 * y15[keep].mean():.1f}",
+            "mean chance given (%)": f"{100 * chance['average'][keep].mean():.1f}",
+            "MAE (avg / XGB)": " / ".join(f"{err[m][keep].mean():.3f}" for m in chance),
+            "average - XGBoost": difference_text(difference(
+                err["average"][keep] - err["xgboost"][keep], days[keep], n_boot), 3),
+            "ROC-AUC (avg / XGB)": " / ".join(
+                f"{metrics.roc_auc(y15[keep], p[keep]):.4f}" for p in chance.values()),
+            "alert raised, 3 h+ late (%)": "–" if np.isnan(very_late)
+            else f"{100 * very_late:.1f}"}
+    out = pd.DataFrame.from_dict(rows, orient="index")
+    out.index.name = "test months"
+    return out

@@ -1262,7 +1262,7 @@ and the ROC-AUC of the three:
 - **The weak spots are the flights where little is known at `T_pred`:** no valid previous leg
   (MAE 30.0, 73 min on its late flights), morning flights (ROC-AUC 0.785; 37.6 % of them start
   their aircraft's chain, against 14–17 % later in the day) and a previous leg that already
-  arrived (0.692: a late departure after an on-time arrival leaves no sign in the inputs).
+  arrived (0.692: a late departure after an on-time arrival leaves little sign in the inputs).
 - **The networks win most when a delay is already visible:** previous leg still on the ground and
   late (the fusion 38.2 min vs XGBoost 40.7; average −2.11) or not due yet (−1.26).
 - **Where the average is not better than XGBoost:** on all flights, only the 493 without any
@@ -1270,7 +1270,7 @@ and the ROC-AUC of the three:
   XGBoost in 10 groups, each by under 1 min: previous leg arrived (+0.82), JFK (+0.68), morning
   (+0.37), no previous leg (+0.32), previous leg in the air (+0.29), May (+0.11), buffer 90 min or
   more (+0.09), CLT (+0.06), no valid previous leg / broken link (+0.05). These are the groups
-  where the delay is not visible at `T_pred`; the fusion, which predicts smaller delays, has the
+  where the delay is hardly visible at `T_pred`; the fusion, which predicts smaller delays, has the
   highest late-flight MAE of the three at 8 of the 10 hubs.
 
 **Where does radar help?** The fusion with all modalities (seed 2026) against the same network
@@ -1325,38 +1325,39 @@ flight key, so the list is reproducible). Chance / alert = the model's chance of
 alert means "late", not "hours late". Known at `T_pred` = what the inputs said about the
 aircraft (+ the swap pattern, analysis only); BTS causes = filled after the flight, analysis only;
 reason = the first that applies of: event day, a delay of 60 min or more known at `T_pred`, the
-aircraft-swap pattern of the previous link, the largest BTS cause.
+aircraft-swap pattern of the previous link, the largest BTS cause (BTS does not record when a
+problem started).
 
 | # | Flight (local hour) | Real / predicted (min) | Chance / alert | Known at `T_pred` | BTS causes (min) | Reason |
 |---|---|---|---|---|---|---|
-| 1 | 25 Aug AA 1404 DEN-PHX 08h | 4,380 / −3 | 0.13 / no | long stop before (8.5 h), nothing known | airline 4,380, air traffic system 1 | airline problem after `T_pred` |
+| 1 | 25 Aug AA 1404 DEN-PHX 08h | 4,380 / −3 | 0.13 / no | long stop before (8.5 h), nothing known | airline 4,380, air traffic system 1 | airline problem (BTS cause) |
 | 2 | 31 Jul AA 2922 SEA-ORD 06h | 3,143 / −3 | 0.10 / no | swap pattern: legs overlap | airline 2,872, late aircraft 271 | aircraft swap pattern |
-| 3 | 30 Apr AA 767 SEA-DFW 11h | 2,595 / 35 | 0.88 / yes | previous leg in the air, +37 min | airline 2,543, late aircraft 52 | airline problem after `T_pred` |
+| 3 | 30 Apr AA 767 SEA-DFW 11h | 2,595 / 35 | 0.88 / yes | previous leg in the air, +37 min | airline 2,543, late aircraft 52 | airline problem (BTS cause) |
 | 4 | 28 Jul AA 683 JFK-MIA 13h | 2,044 / 30 | 0.56 / yes | swap pattern: previous leg ended at another airport | late aircraft 2,003, airline 9 | aircraft swap pattern |
-| 5 | 09 May AA 3222 ATL-PHL 07h | 2,001 / −2 | 0.12 / no | long stop before (9.0 h), nothing known | airline 2,001, air traffic system 8 | airline problem after `T_pred` |
-| 6 | 25 Apr AA 1647 DEN-ORD 10h | 1,958 / −0 | 0.12 / no | previous leg in the air, −5 min | airline 1,958, air traffic system 1 | airline problem after `T_pred` |
+| 5 | 09 May AA 3222 ATL-PHL 07h | 2,001 / −2 | 0.12 / no | long stop before (9.0 h), nothing known | airline 2,001, air traffic system 8 | airline problem (BTS cause) |
+| 6 | 25 Apr AA 1647 DEN-ORD 10h | 1,958 / −0 | 0.12 / no | previous leg in the air, −5 min | airline 1,958, air traffic system 1 | airline problem (BTS cause) |
 | 7 | 18 Jul OO 6324 SEA-LAX 14h | 1,910 / 8 | 0.42 / yes | swap pattern: previous leg ended at another airport | airline 1,910, air traffic system 52 | aircraft swap pattern |
-| 8 | 21 Apr AA 1816 ATL-DFW 11h | 1,892 / −1 | 0.16 / no | previous leg in the air, −5 min | airline 1,868 | airline problem after `T_pred` |
-| 9 | 31 Mar AA 1444 JFK-CLT 07h | 1,817 / −5 | 0.06 / no | long stop before (11.5 h), nothing known | airline 1,792 | airline problem after `T_pred` |
-| 10 | 21 May AA 3249 ATL-DFW 11h | 1,816 / 1 | 0.16 / no | previous leg in the air, +6 min | airline 1,815, air traffic system 21 | airline problem after `T_pred` |
-| 11 | 26 Mar AA 654 LAS-DFW 07h | 1,807 / −4 | 0.10 / no | long stop before (10.8 h), nothing known | airline 1,807, air traffic system 16 | airline problem after `T_pred` |
+| 8 | 21 Apr AA 1816 ATL-DFW 11h | 1,892 / −1 | 0.16 / no | previous leg in the air, −5 min | airline 1,868 | airline problem (BTS cause) |
+| 9 | 31 Mar AA 1444 JFK-CLT 07h | 1,817 / −5 | 0.06 / no | long stop before (11.5 h), nothing known | airline 1,792 | airline problem (BTS cause) |
+| 10 | 21 May AA 3249 ATL-DFW 11h | 1,816 / 1 | 0.16 / no | previous leg in the air, +6 min | airline 1,815, air traffic system 21 | airline problem (BTS cause) |
+| 11 | 26 Mar AA 654 LAS-DFW 07h | 1,807 / −4 | 0.10 / no | long stop before (10.8 h), nothing known | airline 1,807, air traffic system 16 | airline problem (BTS cause) |
 | 12 | 15 Aug AA 663 PHX-KOA 10h | 1,801 / 0 | 0.26 / no | swap pattern: previous leg ended at another airport | late aircraft 1,431, weather 370 | aircraft swap pattern |
-| 13 | 31 Jul AA 1667 SEA-DFW 07h | 1,741 / −2 | 0.13 / no | long stop before (7.3 h), nothing known | airline 1,731 | airline problem after `T_pred` |
-| 14 | 28 Jun AA 2748 SEA-DFW 05h | 1,739 / −3 | 0.10 / no | long stop before (4.2 h), nothing known | airline 1,731 | airline problem after `T_pred` |
-| 15 | 29 Apr AA 2021 DEN-ORD 17h | 1,697 / 27 | 0.87 / yes | previous leg in the air, +19 min | airline 1,628, late aircraft 42 | airline problem after `T_pred` |
+| 13 | 31 Jul AA 1667 SEA-DFW 07h | 1,741 / −2 | 0.13 / no | long stop before (7.3 h), nothing known | airline 1,731 | airline problem (BTS cause) |
+| 14 | 28 Jun AA 2748 SEA-DFW 05h | 1,739 / −3 | 0.10 / no | long stop before (4.2 h), nothing known | airline 1,731 | airline problem (BTS cause) |
+| 15 | 29 Apr AA 2021 DEN-ORD 17h | 1,697 / 27 | 0.87 / yes | previous leg in the air, +19 min | airline 1,628, late aircraft 42 | airline problem (BTS cause) |
 | 16 | 14 Aug AA 573 DEN-CLT 06h | 1,665 / −4 | 0.10 / no | swap pattern: previous leg ended at another airport | airline 1,665, air traffic system 65 | aircraft swap pattern |
 | 17 | 06 Jul AA 1356 ATL-DFW 16h | 1,725 / 57 | 0.73 / yes | swap pattern: previous leg ended at another airport | late aircraft 1,678, airline 45 | aircraft swap pattern |
-| 18 | 27 Apr OH 5051 ATL-DCA 10h | 1,642 / −5 | 0.08 / no | previous leg in the air, −4 min | airline 1,639 | airline problem after `T_pred` |
-| 19 | 01 Mar AA 2258 LAS-ORD 06h | 1,585 / −4 | 0.08 / no | long stop before (5.6 h), nothing known | airline 794, late aircraft 779 | airline problem after `T_pred` |
-| 20 | 17 May AA 600 ORD-RDU 20h | 1,586 / 5 | 0.30 / yes | previous leg in the air, −6 min | airline 1,586, air traffic system 13 | airline problem after `T_pred` |
+| 18 | 27 Apr OH 5051 ATL-DCA 10h | 1,642 / −5 | 0.08 / no | previous leg in the air, −4 min | airline 1,639 | airline problem (BTS cause) |
+| 19 | 01 Mar AA 2258 LAS-ORD 06h | 1,585 / −4 | 0.08 / no | long stop before (5.6 h), nothing known | airline 794, late aircraft 779 | airline problem (BTS cause) |
+| 20 | 17 May AA 600 ORD-RDU 20h | 1,586 / 5 | 0.30 / yes | previous leg in the air, −6 min | airline 1,586, air traffic system 13 | airline problem (BTS cause) |
 
 - **The model raised an alert on 6 of the 20** (chance 0.30–0.88): 3 of the 14 airline problems
   and 3 of the 6 swap patterns. Two of these flights had a previous leg that had already left late
   (+37 min, AA 767; +19 min, AA 2021). None had 60 min or more of delay known at `T_pred`.
-- **Two reasons cover all 20:** an airline problem after `T_pred` (14 flights, median 30 h late;
-  BTS later blamed the airline) and the aircraft-swap pattern (6 flights, median 31 h; in 3 of
-  them BTS blames a late aircraft). None fell on an event day (no event day lies in the test
-  months), and weather was never the main cause.
+- **Two reasons cover all 20:** an airline problem (BTS cause; 14 flights, median 30 h late) and
+  the aircraft-swap pattern (6 flights, median 31 h; in 3 of them BTS blames a late aircraft).
+  None fell on an event day (no event day lies in the test months), and weather was never the main
+  cause.
 - **American Airlines** runs 20.8 % of the test flights but 36.8 % of the flights 6 h or more late,
   and 18 of the 20 worst. BTS records these flights as very long delays, not as cancellations, so
   they keep a delay label.
@@ -1376,12 +1377,37 @@ aircraft-swap pattern of the previous link, the largest BTS cause.
   flights. It cannot see how late they will be: the predictions grow with the real delay up to the
   3–6 h flights (about 60 min predicted), then fall back: flights 12 h or more late get about
   42 min against a real 939. Only 18–24 % of these flights had a delay of 60 min or
-  more known at `T_pred`; 36–43 % show the swap pattern, which the inputs cannot see by design.
+  more known at `T_pred`; 36–43 % show the swap pattern. The inputs never name this pattern, but
+  they do say that the link to the previous flight is broken, so the model sees a part of it (see
+  the hindsight check below).
 - **A known delay does not carry over in full:** for the 8,010 flights whose aircraft was already
   3 h or more late at `T_pred` (352 min on average), the real delay has a median of 53 min (mean
   88): airlines swap aircraft or recover time. The production model predicts 74 min on average.
   A model trained on the absolute error predicts a typical value, and 2 h ahead the inputs rarely
   support more than about an hour.
+
+**Does the tail number give the model hindsight?** BTS `Tail_Number` is the aircraft that really
+flew, not the one planned at `T_pred`. When an airline swaps aircraft, the link to the previous
+flight often looks impossible (the flights overlap or leave under 20 min in between, or the previous
+one ended at another airport: the swap pattern; a flight missing from BTS can look the same). The
+model is not told this reason, but it does see a broken link, and the swap may have been decided
+after `T_pred`. The scores with and without these flights (the other broken links are stops of more
+than 4 h):
+
+| Test months | Flights | Late (%) | Mean chance given (%) | MAE (avg / XGB) | Average − XGBoost | ROC-AUC (avg / XGB) | Alert raised, 3 h+ late (%) |
+|---|---|---|---|---|---|---|---|
+| Every test flight | 1,181,748 | 26.7 | 26.9 | 17.263 / 17.563 | −0.300 [−0.313, −0.288] | 0.8450 / 0.8422 | 82.0 |
+| Without the swap pattern | 1,105,919 | 23.7 | 25.2 | 14.034 / 14.331 | −0.297 [−0.309, −0.284] | 0.8351 / 0.8320 | 78.8 |
+| Swap pattern only | 75,829 | 71.1 | 51.7 | 64.362 / 64.707 | −0.346 [−0.410, −0.276] | 0.7149 / 0.7119 | 87.4 |
+| Other broken links | 212,746 | 19.4 | 25.7 | 17.772 / 18.016 | −0.244 [−0.270, −0.217] | 0.7715 / 0.7708 | 70.4 |
+
+- **The gain over XGBoost does not come from the swaps:** it is 0.30 min with or without them.
+- **The scores do include some hindsight:** without these flights the ROC-AUC is 0.010 lower, and
+  the share of the flights 3 h late or more that get an alert falls from 82.0 to 78.8 %.
+- The lower MAE without them is not an improvement: they are simply the hardest flights.
+- This check has a limit: BTS does not say when a swap was decided, and a swap that leaves a
+  possible schedule cannot be seen in its data, so it stays in every row. In real use, the airline's
+  planned aircraft would replace the tail number.
 
 ---
 
@@ -1404,6 +1430,12 @@ aircraft-swap pattern of the previous link, the largest BTS cause.
   late or more cause 26.5 % of the error; the model raises an alert on 82.0 % of them, but the
   predictions stay near one hour (§20). BTS also keeps flights that leave a day or more late as
   delays (26–73 h among the 20 worst): the inputs can show a risk, not a delay of that size.
+- **The scores include some hindsight from the tail number.** BTS gives the aircraft that really
+  flew, so a swap decided after `T_pred` can reach the inputs as a broken link. Without the
+  flights that show this pattern (6.4 % of the test flights) the ROC-AUC is 0.8351 instead of
+  0.8450, while the gain over XGBoost stays at 0.30 min (§20). Swaps that leave a possible
+  schedule cannot be found in BTS data; in real use, the airline's planned aircraft would
+  replace the tail number.
 
 ---
 

@@ -179,15 +179,15 @@ def test_the_reasons_follow_their_written_order():
     assert r(_row(x_chain_max_known_delay=60, aux_CarrierDelay=900)) == \
         "delay already known at T_pred"
     assert r(_row(x_chain_max_known_delay=59, aux_CarrierDelay=900)) == \
-        "airline problem after T_pred"
+        "airline problem (BTS cause)"
     for swap in report_errors.SWAP_REASONS:
         assert r(_row(aux_prev_break_reason_sched=swap, aux_CarrierDelay=900)) == \
             "aircraft swap pattern"
     assert r(_row(aux_prev_break_reason_sched="ground_too_long", aux_LateAircraftDelay=500)) \
-        == "late aircraft after T_pred"
+        == "late aircraft (BTS cause)"
     assert r(_row(aux_WeatherDelay=200, aux_CarrierDelay=100)) == \
-        "weather or air traffic after T_pred"
-    assert r(_row(aux_NASDelay=200)) == "weather or air traffic after T_pred"
+        "weather or air traffic (BTS cause)"
+    assert r(_row(aux_NASDelay=200)) == "weather or air traffic (BTS cause)"
     assert r(_row()) == "other or no cause recorded"
     assert r(_row(aux_SecurityDelay=30)) == "other or no cause recorded"
     assert report_errors.bts_causes(_row(aux_CarrierDelay=10, aux_NASDelay=np.nan,
@@ -237,6 +237,37 @@ def test_the_alert_columns_follow_the_threshold():
     column = report_errors.worst_table(f, threshold)["chance of 15+ min / alert"]
     assert list(column) == ["0.30 / yes", "0.10 / no", "0.20 / no", "0.30 / no", "0.90 / yes",
                             "0.30 / yes", "0.31 / yes", "0.95 / yes", "0.29 / no"]
+
+
+# ---- hindsight of the tail number ---------------------------------------------------------------
+
+def test_the_swap_table_by_hand():
+    # real delay, link to the previous leg, then the average / XGBoost: chance and minutes
+    f = pd.DataFrame([
+        (0.0, "in the air", None, 0.1, 0.2, 0.0, 2.0),                       # errors 0 / 2
+        (200.0, "in the air", None, 0.5, 0.1, 100.0, 90.0),                  # 100 / 110
+        (10.0, "in the air", None, 0.1, 0.1, 6.0, 10.0),                     # 4 / 0
+        (0.0, "broken link", "ground_too_long", 0.2, 0.3, 4.0, 4.0),         # 4 / 4
+        (240.0, "broken link", "ground_too_long", 0.1, 0.2, 40.0, 30.0),     # 200 / 210
+        (300.0, "broken link", "ground_too_short", 0.9, 0.8, 100.0, 80.0),   # 200 / 220
+        (20.0, "broken link", "airport_mismatch", 0.3, 0.7, 10.0, 14.0),     # 10 / 6
+        (5.0, "broken link", "airport_mismatch", 0.6, 0.4, 15.0, 5.0),       # 10 / 0
+    ], columns=["y_dep_delay", "x_prev_status", "aux_prev_break_reason_sched", "late_average",
+                "late_xgboost", "pred_average", "pred_xgboost"])
+    f["y_dep_del15"] = (f["y_dep_delay"] >= 15).astype("float64")
+    f["id_date"] = pd.to_datetime(["2026-03-01", "2026-03-02"] * 4)
+    f["pred_fusion"] = f["late_fusion"] = 0.0
+    table = report_errors.swap_table(f, threshold=0.3)
+    days = "(2 days: no interval)"
+    assert table.apply(list, axis=1).to_dict() == {
+        "every test flight": ["8", "50.0", "35.0", "66.000 / 69.000", f"-3.000 {days}",
+                              "0.6875 / 0.6250", "66.7"],         # 11 and 10 of 16 pairs
+        "without the swap pattern": ["5", "40.0", "20.0", "61.600 / 65.200", f"-3.600 {days}",
+                                     "0.6667 / 0.3333", "50.0"],  # 4 and 2 of 6 pairs
+        "swap pattern only": ["3", "66.7", "60.0", "73.333 / 75.333", f"-2.000 {days}",
+                              "0.5000 / 1.0000", "100.0"],
+        "other broken links": ["2", "50.0", "15.0", "102.000 / 107.000", f"-5.000 {days}",
+                               "0.0000 / 0.0000", "0.0"]}
 
 
 # ---- the module reads the test months only after the marker, and never writes ------------------
@@ -335,6 +366,7 @@ def test_report_errors_never_writes(tmp_path):
     report_errors.delay_size_table(got, 0.3)
     report_errors.known_delay_outcomes(got)
     report_errors.delay_size_chart(got)
+    report_errors.swap_table(got, 0.3, n_boot=50)
     assert _snapshot(tmp_path) == before          # nothing written, nothing changed or added
 
 
