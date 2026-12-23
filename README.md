@@ -1,8 +1,10 @@
 # ✈️ Multimodal Flight Disruption & Delay-Propagation Prediction
 
-**Predict whether a flight will be delayed — and whether that delay will spread to the same aircraft's next flights — by fusing flight records, weather text, radar images and aircraft rotations, with plain-language explanations for operations teams.**
+**Predict whether a flight will be delayed, and whether that delay will spread to the same aircraft's next flight, by fusing flight records, weather text, radar images and aircraft rotations.**
 
-> 🚧 **Status: Phase 4 in progress (fusion and analysis).** Phases 1–3 are done: data pipeline, XGBoost baseline and one deep model per modality. Phase 4 chose, on validation, the fusion architecture and the production model, froze every model, then scored them all once on the test months (March–August 2026): the production model beats XGBoost there too. An error analysis on the test months shows where it still fails. Left in Phase 4: the final review. Demo link and full run instructions come in Phases 5–6.
+> - **It predicts**, 2 hours before departure: the delay, the chance of a delay of 15+ minutes, and the delay of the aircraft's next flight.
+> - **Test result** (1,181,748 flights of March–August 2026, scored once): mean absolute error (MAE) of 17.26 min, against 17.56 for XGBoost and 22.70 for a constant prediction; ROC-AUC 0.845. The gain over XGBoost is small (1.7 %).
+> - **Built:** the data pipeline, the models and a local replay demo. **Still planned:** written explanations, an API, Docker, CI, a live mode and an online demo.
 
 Part of **AeroGuard**, a multimodal AI project for safer, more efficient and more sustainable aviation, by team **CoreSix** (ESPRIT, Deep Learning — Multimodal).
 **Axis:** Operational Efficiency — operational disruption risk.
@@ -54,9 +56,7 @@ For a flight, **2 hours before its scheduled departure**, the system predicts:
 
 1. **Departure delay** in minutes
 2. **Probability of a delay ≥ 15 minutes**
-3. **Propagation risk** — the expected delay of the same aircraft's next flight
-
-…and generates a short **explanation** an operations controller can read.
+3. **Propagation** — the expected delay of the same aircraft's next flight
 
 **Scope:** US domestic flights operated by US airlines, departing from 10 major hubs (ATL, ORD, DFW, DEN, LAX, JFK, CLT, LAS, PHX, SEA). Training on 2024–2025, testing on 2026.
 
@@ -68,9 +68,9 @@ For a flight, **2 hours before its scheduled departure**, the system predicts:
 
 | Input | Example |
 |---|---|
-| Flight info | DL1234, ATL → JFK, scheduled 14:30 local |
+| Flight info | DL1234, ATL → JFK, scheduled 14:30 local (18:30 UTC), so predicted at 16:30 UTC |
 | Previous flight of the same aircraft | MIA → ATL, departed 30 min late |
-| Weather text (METAR / TAF), origin and destination | `KATL 151852Z 25015G28KT 2SM +TSRA BKN012` |
+| Weather text (METAR / TAF), origin and destination | `KATL 151552Z 25015G28KT 2SM +TSRA BKN012` |
 | Radar images, origin and destination | crops around Atlanta and New York |
 
 **Output**
@@ -80,13 +80,8 @@ Flight DL1234 (ATL → JFK)
 Predicted departure delay: ~40 min
 P(delay ≥ 15 min): 0.80
 
-Propagation:
-  → Next leg JFK → BOS: high risk (~25 min)
-
-Explanation:
-  "The aircraft is already running late from Miami and a thunderstorm
-   is forecast over Atlanta at departure time. The next flight to Boston
-   is also likely to be delayed."
+Next flight of the aircraft (JFK → BOS)
+Predicted departure delay: ~25 min
 ```
 
 *(Illustrative values.)*
@@ -95,32 +90,33 @@ Explanation:
 
 ## Modalities
 
-| # | Modality | Data type | Source | Encoder |
-|---|---|---|---|---|
-| 1 | Flight records | Tabular | US BTS | MLP / FT-Transformer (XGBoost as baseline) |
-| 2 | Weather reports (origin + destination) | Text (coded METAR/TAF) | Iowa Environmental Mesonet | Pretrained language model (embeddings) |
-| 3 | Radar crops (origin + destination) | Image (spatio-temporal with several frames) | IEM NEXRAD mosaics | CNN (ResNet18), ViT as comparison |
-| 4 | Aircraft rotation | Sequence / graph | Built from BTS tail numbers | GRU (GNN as extension) |
+| # | Modality | Data type | Source | Encoder used | Compared with |
+|---|---|---|---|---|---|
+| 1 | Flight records | Table: 82 inputs, weather and radar numbers included | US BTS | MLP | XGBoost |
+| 2 | Weather reports (origin + destination) | Text: METAR / TAF decoded into plain sentences | Iowa Environmental Mesonet | MiniLM sentence embeddings (frozen) | Raw coded text, parsed numbers |
+| 3 | Radar crops (origin + destination) | Images: last 3 hourly frames | IEM NEXRAD mosaics | ResNet18 (frozen) | Small CNN, EfficientNet-B0, ConvNeXt-Tiny |
+| 4 | Aircraft rotation | Sequence: up to 8 earlier legs | Built from BTS tail numbers | GRU | Rotation numbers in an MLP |
 
 ---
 
 ## Architecture
 
+**Cross-attention fusion** is a small transformer here: each input (flight data, earlier legs, each weather text, each radar image) becomes one token, a learned summary token is added, and all tokens attend to each other (self-attention).
+
 ```mermaid
 flowchart LR
-    A[BTS flight records] --> T[Tabular encoder]
-    A --> R[Rotation builder<br/>per tail, continuous UTC time<br/>break at long ground time] --> G[GRU / GNN]
-    M[METAR / TAF text] --> L[Language-model<br/>embeddings]
-    X[Radar mosaics] --> C[Crop around airport] --> N[CNN ResNet18]
-    T --> F[Cross-attention fusion]
-    G --> F
-    L --> F
-    N --> F
-    F --> O1[Delay minutes]
-    F --> O2[P delay ≥ 15 min]
-    F --> O3[Next-leg delay]
-    O1 & O2 & O3 --> E[LLM explanation<br/>fact-checked]
-    E --> API[FastAPI] --> UI[Streamlit demo]
+    B["BTS flight records"] --> D["Gold table<br/>82 inputs"]
+    M["METAR / TAF text"] -->|numbers| D
+    X["Radar images"] -->|numbers| D
+    B --> R["Earlier legs of<br/>the same aircraft"] --> G[GRU]
+    M --> S["Decoded sentences"] --> L["MiniLM (frozen)"]
+    X --> C["Crops around<br/>the airports"] --> N["ResNet18 (frozen)"]
+    D --> T[MLP]
+    T & G & L & N --> F["Cross-attention fusion"]
+    D --> XG[XGBoost]
+    F & XG --> A["Average of the two<br/>= production model"]
+    A --> P["Saved predictions<br/>delay, chance of 15+ min,<br/>next flight's delay"]
+    P --> U["Streamlit replay demo"]
 ```
 
 **Data pipeline (medallion architecture)**
@@ -171,10 +167,10 @@ If an aircraft's next leg does not start where the previous one ended (e.g. an i
 ## Methodology
 
 ### Prediction moment
-`T_pred = scheduled departure − 2 hours`. **Every feature must be known at `T_pred`.**
+`T_pred = scheduled departure − 2 hours`. **Every feature must be known at `T_pred`**, with one exception, the tail number: BTS gives the aircraft that really flew, not the one planned at that moment (see [Limitations](#limitations)).
 
 ### Leakage prevention
-- Weather is taken from the last report and latest forecast available at `T_pred` — never later.
+- Weather is taken from the last report and latest forecast available at `T_pred`, never later, with a safety margin: a METAR must be at least 10 minutes old, a TAF at least 5. A radar image is used only if it was already published.
 - The previous leg's delay is used only if that leg had already departed by `T_pred`.
 - BTS delay-cause columns (`LateAircraftDelay`, `WeatherDelay`, …) and the flight's own actual times are **never** used as inputs.
 - **Time-based split only:** train 2024–2025 → validate early 2026 → test later 2026.
@@ -184,9 +180,9 @@ If an aircraft's next leg does not start where the previous one ended (e.g. an i
 ### Models
 1. Naive baseline (known upstream delay)
 2. XGBoost on tabular + parsed weather features
-3. One deep encoder per modality (text, image, rotation)
-4. Late fusion and cross-attention fusion with multi-task heads
-5. LLM layer that **explains** predictions (it never predicts); every number it writes is checked against the model output
+3. One deep encoder per modality (tabular, text, image, rotation)
+4. Late, gated and cross-attention fusion, each with three outputs (delay, chance of 15+ min, next flight's delay)
+5. Production model: the equal-weight average of XGBoost and the cross-attention fusion
 
 ---
 
@@ -343,32 +339,22 @@ Pick a hub, a date of the test months (March–August 2026) and one of its fligh
 
 ### Planned (Phases 5–6)
 
-| Mode | What it shows |
-|---|---|
-| **Replay** | A real stormy day in 2026: predictions side by side with what actually happened (first version above) |
-| **Live** | Today's real weather and radar, with a flight entered by the user |
-| **Propagation map** | Interactive US map: an aircraft's chain of flights coloured from green to red as the predicted delay spreads |
-
-Demo link: *coming soon*
+- **Live mode:** today's weather and radar, for a flight entered by the user
+- **Map:** an aircraft's chain of flights, coloured by predicted delay
+- **Online version** with a public link
 
 ---
 
 ## Tech stack
 
-| Area | Tools |
-|---|---|
-| Language | Python 3.11+ |
-| Data processing | pandas / Polars, DuckDB, Parquet, Databricks Free Edition (Spark SQL, Delta Lake) |
-| Data quality | pandera |
-| Machine learning | XGBoost, scikit-learn |
-| Deep learning | PyTorch, torchvision, Hugging Face Transformers, PyTorch Geometric (extension) |
-| Experiment tracking | MLflow |
-| Explainability | SHAP, LLM-generated briefings |
-| Serving and demo | FastAPI, Streamlit, pydeck (interactive propagation map) |
-| MLOps | Docker, GitHub Actions (CI), pytest, ruff, pre-commit |
-| Deployment | Hugging Face Spaces (Azure as an option) |
-| Project management | GitHub Projects |
-| Extras (planned if time allows) | Power BI dashboard, Evidently drift reports, demo video |
+**Used today**
+- **Data:** Python 3.11+, pandas, DuckDB (SQL), Parquet, pandera (data checks)
+- **Models:** XGBoost, scikit-learn (metrics), PyTorch, torchvision, sentence-transformers, MLflow (tracking)
+- **Demo and code quality:** Streamlit, pytest, ruff
+
+**Planned**
+- **Explanations:** SHAP, LLM texts with checked numbers
+- **Serving:** FastAPI, Docker, GitHub Actions (CI), pydeck (map), Hugging Face Spaces (hosting)
 
 ---
 
@@ -377,23 +363,20 @@ Demo link: *coming soon*
 ```
 multimodal-flight-delay-propagation/
 ├── README.md               # this file
-├── docs/project_plan.md    # detailed plan, coding rules and decisions log
 ├── LICENSE
-├── config.yaml             # data_dir, airports, dates, T_pred offset
+├── config.yaml             # data folders, airports, dates, split, T_pred offset
+├── pyproject.toml          # ruff and pytest settings
 ├── requirements.txt
-├── notebooks/              # exploration, pilot join, experiments
+├── docs/                   # project plan, results, data-quality report
+├── notebooks/              # exploration, data quality, results
+├── sql/                    # DuckDB SQL of the Silver, Gold and Phase 3 tables
 ├── src/
 │   ├── ingest/             # download scripts (BTS, METAR, TAF, radar)
-│   ├── transform/          # UTC conversion, cleaning, parsing, cropping, Gold table
-│   ├── features/           # rotation, weather, traffic features
-│   ├── models/             # baseline, encoders, fusion
-│   ├── explain/            # SHAP, LLM briefing
-│   └── api/                # FastAPI service
-├── app/                    # Streamlit demo
-├── tests/                  # pytest: time handling, joins, leakage, API
-├── docs/                   # data quality report, results, architecture
-├── Dockerfile
-└── .github/workflows/      # CI
+│   ├── transform/          # UTC conversion, cleaning, parsing, Silver and Gold tables
+│   ├── features/           # rotation, traffic, holidays, weather text, radar images
+│   └── models/             # baselines, encoders, fusion, test scoring, error analysis
+├── app/                    # Streamlit replay demo
+└── tests/                  # pytest: time, joins, leakage, metrics, models
 ```
 
 ---
@@ -419,25 +402,36 @@ never train a model.
 
 ## Getting started
 
-*Run instructions will be finalised as the pipeline is built.*
-
 ```bash
-# 1. Clone
+# 1. Clone and install (Python 3.11+)
 git clone https://github.com/laabidi-ahmed-ai/multimodal-flight-delay-propagation.git
 cd multimodal-flight-delay-propagation
-
-# 2. Create a virtual environment
 python -m venv .venv
 # Windows: .venv\Scripts\activate    |   macOS/Linux: source .venv/bin/activate
 pip install -r requirements.txt
 
-# 3. Set the data folder in config.yaml (outside the repo), e.g.
-#    data_dir: C:/data/flight-delay
-
-# 4. Download data, build the dataset, train (scripts in `src/ingest/`; next phases add the pipeline and training)
+# 2. Check the code, no data needed (about 30 seconds)
+python -m pytest -m "not data"
 ```
 
-Planned approximate storage: **~40 GB** (radar national images are cropped in memory and not kept; only per-day files of 384×384 crops around each airport are stored, ~34 GB).
+To rebuild the dataset, set four paths in `config.yaml`, outside the repository (`data_dir`, `mlflow_tracking_uri`, `results_dir`, `phase3_dir`), then run in this order:
+
+```bash
+python -m src.ingest.download_bts
+python -m src.ingest.build_station_list
+python -m src.ingest.download_metar
+python -m src.ingest.download_taf
+python -m src.ingest.radar_needed_hours
+python -m src.ingest.download_radar        # the longest step, can be resumed
+python -m src.ingest.radar_publish_times
+python -m src.transform.build_silver
+python -m src.transform.build_gold
+python -m src.models.train_baselines --experiment phase2_baselines --run-name main_2024_2025
+```
+
+Deep models: commands in the [project plan](docs/project_plan.md), section 10.
+
+Storage: about **49 GB** of raw data (46 GB of it radar crops), 3 GB for Silver and Gold, and up to 40 GB for the deep models (caches and results).
 
 ---
 
@@ -446,8 +440,8 @@ Planned approximate storage: **~40 GB** (radar national images are cropped in me
 - [x] **Phase 1** — Explore flight, weather and radar data; join one flight end to end; time-handling tests
 - [x] **Phase 2** — Bronze/Silver/Gold pipeline; data quality report; XGBoost baseline
 - [x] **Phase 3** — Text, image and rotation encoders
-- [ ] **Phase 4** — Fusion models; ablation; error analysis *(in progress: on validation, cross-attention chosen, ablation done, production model = average of XGBoost and the fusion, every model frozen; the test months scored once; error analysis done; next: final review)*
-- [ ] **Phase 5** — SHAP; LLM explanations; API; Streamlit demo; Docker; CI
+- [x] **Phase 4** — Fusion models; ablation; every model frozen, then scored once on the test months; error analysis
+- [ ] **Phase 5** — Streamlit demo *(a first replay version exists)*; SHAP; LLM explanations; API; Docker; CI
 - [ ] **Phase 6** — Deployment; cloud architecture note; documentation; demo video; presentation
 
 **Possible extensions:** GNN on rotations; monthly retraining with champion/challenger evaluation; additional airports.
@@ -461,16 +455,15 @@ The closest work is **Aeolus: A Multi-structural Flight Delay Dataset** (Xu et a
 This project extends that line of work by:
 - adding **radar imagery** and **METAR/TAF weather text** as new modalities;
 - building aircraft rotations from **real tail numbers**;
-- enforcing a strict **operational prediction moment** using forecasts rather than observations;
-- measuring each modality's contribution through **ablation**;
-- delivering predictions with **fact-checked LLM explanations** in a **deployed product**.
+- enforcing a strict **operational prediction moment**: only observations and forecasts already published 2 hours before departure;
+- measuring each modality's contribution through **ablation**.
 
 ---
 
 ## Limitations
 
 - **US domestic data only.** International legs and foreign airlines are not covered; the method is designed to transfer to any airline's own data.
-- **Labels arrive monthly.** BTS publishes delays a few months later, so retraining is monthly at best; live mode uses today's weather with a user-entered flight.
+- **Labels arrive monthly.** BTS publishes delays a few months later, so retraining is monthly at best.
 - **No air traffic control programmes.** Historical ground stops and ground delay programmes are not freely available.
 - **Weather is not the main delay cause on most days.** Radar helps mostly on summer storm-day afternoons, through the radar numbers; the radar images add nothing measurable.
 - **The size of very long delays cannot be foreseen 2 hours ahead.** Flights 3 hours late or more are 1.8 % of the test flights but 26.5 % of the error; the model raises an alert on 82 % of them, but its predictions stay near one hour.
@@ -482,7 +475,6 @@ This project extends that line of work by:
 ## Responsible use
 
 - Predictions are **advisory**: operations staff keep decision authority.
-- Explanations are generated only from model outputs and verified facts; numbers are checked automatically.
 - All data used is public and contains no personal information.
 
 ---

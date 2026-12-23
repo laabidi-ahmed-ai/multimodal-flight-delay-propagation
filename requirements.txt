@@ -11,11 +11,7 @@ tqdm               # progress bar (radar)
 numpy
 pillow             # read radar PNGs
 
-# --- Utilities ---
-python-dotenv
-
 # --- Data processing and quality ---
-polars
 duckdb
 pandera
 
@@ -24,13 +20,14 @@ holidays
 metar              # the python-metar library
 matplotlib
 
-# Classic ML and explainability
+# Classic ML
 scikit-learn
 xgboost
-shap
 
-# Deep learning. Plain install = CPU build (CI). The Phase 3 runs used the CUDA build on the
-# local GPU (docs/project_plan.md section 23):
+# Deep learning. A plain install gives the CPU build on Windows but the much larger GPU (CUDA)
+# build on Linux; to get the CPU build there, install these two first:
+#   pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
+# The Phase 3 runs used the CUDA build on the local GPU (docs/project_plan.md section 23):
 #   pip install torch==2.14.1+cu130 torchvision==0.29.1+cu130 --index-url https://download.pytorch.org/whl/cu130
 torch
 torchvision
@@ -38,12 +35,10 @@ sentence-transformers
 
 # Experiment tracking
 mlflow
+psutil             # memory use of every training run (src/models/tracking.py)
 
-# API and demo
-fastapi
-uvicorn
+# Demo
 streamlit
-pydeck
 
 # Notebooks, tests, code quality
 ipykernel

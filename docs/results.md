@@ -339,8 +339,9 @@ median) + 6 category embeddings (levels from training; code 0 = unseen = a zero 
   so it misses the late flights by 1.4 min more. The chance of a 15+ min delay is ranked as well
   as by XGBoost, slightly less calibrated.
 - Training: best epoch 10 of 13, 235 s on the GPU (≈ 18 s per epoch); run 331 s in total, peak
-  9.8 GB RAM; MLflow run `4a922dad7edc4b71b4faf39ce7998abd`. Per-flight 128-number embeddings
-  saved for Phase 4 (`embeddings_train.parquet` 502 MB, `embeddings_validation.parquet` 36 MB).
+  9.8 GB RAM; MLflow run `4a922dad7edc4b71b4faf39ce7998abd`. The per-flight 128-number embeddings
+  (`embeddings_train.parquet` 502 MB, `embeddings_validation.parquet` 36 MB) were saved but never
+  used: the fusion trains this part again.
 
 ### 14. Text and radar units and frozen-encoder caches
 
@@ -544,9 +545,9 @@ inputs) through the same MLP.
 - The GRU cannot tell a broken link from "no previous leg" (both are an empty sequence); the
   reference can (`x_prev_status`). "No previous leg" is rare (3,319 training flights).
 - MLflow runs `6f4c3fb761554bc4813121b357f9f867` (GRU, peak 11.9 GB, 152 s in total) and
-  `c40581ffc00a434a863c8d5ba0a79080` (reference, 48 s). Per-flight 128-number embeddings of the
-  GRU saved for Phase 4 (`embeddings_train.parquet` 499 MB, `embeddings_validation.parquet` 35
-  MB).
+  `c40581ffc00a434a863c8d5ba0a79080` (reference, 48 s). The per-flight 128-number embeddings of
+  the GRU (`embeddings_train.parquet` 499 MB, `embeddings_validation.parquet` 35 MB) were saved
+  but never used: the fusion trains this part again.
 
 ---
 
@@ -1012,7 +1013,8 @@ for the cost per 1,000 flights):
 
 - Every fusion configuration with the tabular inputs beats XGBoost; the average and the fusion
   are level on MAE, the average ranks, calibrates and predicts the next leg best.
-- F1 is higher than on validation for every model (0.58 → 0.65): summer has more late flights.
+- F1 is higher than on validation, because summer has more late flights: about 0.58 → 0.65 for
+  XGBoost, the average and the fusions with the tabular inputs, 0.448 → 0.521 for the naive rule.
 
 **Does the production model beat XGBoost and the fusion?** Reported, not a decision (the 184
 test days resampled 1,000 times):
