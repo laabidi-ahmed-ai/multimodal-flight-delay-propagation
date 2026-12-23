@@ -412,6 +412,7 @@ git clone https://github.com/laabidi-ahmed-ai/multimodal-flight-delay-propagatio
 cd multimodal-flight-delay-propagation
 python -m venv .venv
 # Windows: .venv\Scripts\activate    |   macOS/Linux: source .venv/bin/activate
+# Linux without a GPU: install the CPU build of PyTorch first (command in requirements.txt)
 pip install -r requirements.txt
 
 # 2. Check the code, no data needed (about 30 seconds)
