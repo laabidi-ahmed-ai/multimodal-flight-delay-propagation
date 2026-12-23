@@ -24,6 +24,7 @@ from src.transform.silver_io import connect, silver_dir
 REPORT = REPO_ROOT / "docs" / "data_quality_report.md"
 CANCEL_DAY_PCT = 10.0       # a day is listed when >= 10 % of the hub departures were cancelled
 METAR_GAP_DAYS = 7          # a METAR station silent for more than 7 days is listed
+SPLIT_ORDER = {"train": 0, "validation": 1, "test": 2}   # order of the splits everywhere
 CANCEL_CODES = {"A": "carrier", "B": "weather", "C": "air traffic system (NAS)", "D": "security"}
 
 # Causes checked in news sources before being written here.
@@ -220,12 +221,13 @@ def missing_values(con, gold_glob: str | None) -> str:
     df = con.execute(f"SELECT id_split AS split, count(*) AS n, {exprs} FROM {gold_glob} "
                      f"WHERE label_ok GROUP BY 1").df().set_index("split")
     table = (100 * df[inputs].T).round(2)
-    table = table[[c for c in ["train", "validation", "test"] if c in table.columns]]
+    splits = [s for s in SPLIT_ORDER if s in df.index]
+    table = table[splits]
     table.insert(0, "input", table.index)
     any_missing = table.drop(columns="input").max(axis=1) > 0
     table["a missing value means"] = [next((m for key, m in NAN_MEANING if key in c), "")
                                       if missing else "" for c, missing in any_missing.items()]
-    rows_per_split = ", ".join(f"{s}: {int(n):,}" for s, n in df["n"].items())
+    rows_per_split = ", ".join(f"{s}: {int(df.at[s, 'n']):,}" for s in splits)
     return ("## 4. Missing values per input (x_ columns), per split, in %\n\n"
             f"Rows with `label_ok` in the Gold months built so far ({rows_per_split}). "
             "A missing value is not always a hole: for gusts and ceilings it means *none*; for "
@@ -327,17 +329,19 @@ def known_gaps(con, cfg: dict, gold_logs: dict) -> str:
         SELECT station, strftime(prev, '%Y-%m-%d') AS silent_from,
                strftime(valid, '%Y-%m-%d') AS back_on,
                round(epoch(valid - prev) / 86400, 1) AS days
-        FROM t WHERE valid - prev > INTERVAL {METAR_GAP_DAYS} DAY ORDER BY days DESC""").df()
+        FROM t WHERE valid - prev > INTERVAL {METAR_GAP_DAYS} DAY
+        ORDER BY days DESC, station, silent_from""").df()
     span = pd.DataFrame([{"station": s, "first report": str(lg.get("first_valid", ""))[:10],
                           "last report": str(lg.get("last_valid", ""))[:10]}
                          for s, lg in metar_logs.items() if s in ("WYS", "ROW")])
     backfill = sum(g.get(f"{s}_metar_backfill", 0) for g in gold_logs.values() for s in "od")
     fibi_skipped = {s: sum(g.get(f"{s}_metar_skipped_fibi", 0) for g in gold_logs.values())
                     for s in "od"}
-    skipped = pd.DataFrame([{"month": mo, "side": s, "flights": g[f"{s}_metar_skipped_failed"],
-                             "extra age, median (min)": g[f"{s}_metar_extra_age_min"].get("p50"),
-                             "extra age, max (min)": g[f"{s}_metar_extra_age_min"].get("p100")}
-                            for mo, g in sorted(gold_logs.items()) for s in "od"])
+    metar_skipped = pd.DataFrame([
+        {"month": mo, "side": s, "flights": g[f"{s}_metar_skipped_failed"],
+         "extra age, median (min)": g[f"{s}_metar_extra_age_min"].get("p50"),
+         "extra age, max (min)": g[f"{s}_metar_extra_age_min"].get("p100")}
+        for mo, g in sorted(gold_logs.items()) for s in "od"])
     fails = con.execute(f"""
         SELECT count(*) FILTER (WHERE NOT parse_ok) AS failed,
                count(*) FILTER (WHERE NOT parse_ok AND metar LIKE '%IEM_GHCNH%') AS failed_backfill,
@@ -355,8 +359,9 @@ def known_gaps(con, cfg: dict, gold_logs: dict) -> str:
         f"be downloaded), from {hours[0] if hours else '-'} to {hours[-1] if hours else '-'} "
         "UTC (YYYYMMDDHH), in the **test** period. Flights departing 2026-04-01 22:00 → "
         "04-02 18:59 UTC miss at least one frame (`aux_*_radar_status_lag*` = image missing on "
-        "server). The origin radar is never missing in train / validation: use modality "
-        "dropout so that the model learns the case.",
+        "server). Outside this gap, an origin image is only missing when it was published "
+        "after `T_pred` (section 10). The fusion model hides the whole radar source (images "
+        "and radar numbers) on some flights during training, to prepare for such gaps.",
         f"- **Airports outside the radar composite** ({len(skipped)}): {', '.join(skipped)} "
         "(Alaska, Hawaii, Puerto Rico, Virgin Islands). Destination radar missing for their "
         "flights in every split.",
@@ -364,14 +369,14 @@ def known_gaps(con, cfg: dict, gold_logs: dict) -> str:
         "(`aux_d_taf_status` = no_taf_station).",
         f"- **METAR stations silent for more than {METAR_GAP_DAYS} days** (all stations, whole "
         "period; flights then get `no_report` or `too_old`, older than 24 h):\n\n"
-        + md_table(gaps.head(25)) + "\n",
+        + md_table(gaps) + "\n",
         "- **WYS / ROW METAR coverage:**\n\n" + md_table(span) + "\n",
         f"- **METAR reports that could not be read:** {fails[0]:,} in Silver, of which "
         f"{fails[1]:,} are IEM backfill copies (`IEM_GHCNH`, {fails[2]:,} such copies in all). "
         "Gold uses the last READABLE report (otherwise one bad report would blank every METAR "
         "number). Flights (o = origin side, d = destination side) whose newest report could "
         "not be read, and how much older their METAR became:\n\n"
-        + (md_table(skipped) if len(skipped) else "_no Gold month yet_") + "\n",
+        + (md_table(metar_skipped) if len(metar_skipped) else "_no Gold month yet_") + "\n",
         f"- **IEM backfill METARs** (2023-12 → 2025-03, training only) used by {backfill:,} "
         "flight sides in the Gold months built (`aux_*_metar_backfill`): real observations, "
         "but they make training METARs slightly fresher than test ones.",
@@ -415,7 +420,6 @@ def leakage_section(gold_logs: dict) -> str:
             "(and validation → test) has `next_label_ok = False` (split embargo).\n")
 
 
-SPLIT_ORDER = {"train": 0, "validation": 1, "test": 2}
 PUBLICATION_KEYS = ["flown", "radar_published_late_flights", "radar_published_late_newest_flights",
                     "o_radar_published_late_any", "d_radar_published_late_any",
                     "o_radar_published_late_newest", "d_radar_published_late_newest",
