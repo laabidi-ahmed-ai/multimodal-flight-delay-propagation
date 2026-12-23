@@ -271,8 +271,9 @@ other groups from `x_has_prev` in both Golds), same saved predictions as the tab
   day-block interval [−0.020, +0.024].
 
 On the flights without the swap leak the rule written beforehand gives 4 h. This matches
-notebook 01 §9: after a late arrival, the extra chance that the next leg leaves late is +11.6
-points at 3–4 h, +4.1 at 4–5 h and about 0 at 6–12 h (+4.2 points again at 12–24 h, 21,711 links).
+notebook 01, "Does a late arrival still make the next leg late?": after a late arrival, the extra
+chance that the next leg leaves late is +11.6 points at 3–4 h, +4.1 at 4–5 h and about 0 at 6–12 h
+(+4.2 points again at 12–24 h, 21,711 links).
 
 ### 12. Runtime and peak memory (16 threads, 23.7 GB RAM)
 
@@ -396,13 +397,13 @@ epochs of their validation run (nothing chosen on the window); the small-CNN sum
   are later than the training months.
 - Training: best epoch 2–4 for the first text / radar models, 1 for EfficientNet-B0 and
   ConvNeXt-Tiny (their validation loss rises from the second epoch); the validation loss
-  flattens after 1–2 epochs (notebook 05 §6). Each run took 22–112 s in total on the GPU (the 12
-  first runs: 662 s; raw stripped 110 s / 74 s; EfficientNet-B0 104 s / 42 s, ConvNeXt-Tiny 76
-  s / 46 s), peak RAM 6.05–11.38 GB.
+  flattens after 1–2 epochs (notebook 05, "Do the training curves look sane?"). Each run took
+  22–112 s in total on the GPU (the 12 first runs: 662 s; raw stripped 110 s / 74 s;
+  EfficientNet-B0 104 s / 42 s, ConvNeXt-Tiny 76 s / 46 s), peak RAM 6.05–11.38 GB.
 
-**The encoder rule applied** (written in `docs/learning_log.md` before these runs; notebook 05 §5
-applies it by code). Differences challenger − default, same flights, 95 % day-block intervals
-(1,000 resamples, seed 2026):
+**The encoder rule applied** (written in `docs/learning_log.md` before these runs; applied by code
+in notebook 05, "Which encoders did the rules choose?"). Differences challenger − default, same
+flights, 95 % day-block intervals (1,000 resamples, seed 2026):
 
 | Choice | Window | MAE difference (min) | 95 % interval | ROC-AUC difference | 95 % interval |
 |---|---|---|---|---|---|

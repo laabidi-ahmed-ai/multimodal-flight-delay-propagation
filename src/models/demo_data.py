@@ -223,7 +223,7 @@ def previous_leg_text(row) -> str:
         return (f"still on the ground, at least {known:.0f} min late" if known is not None
                 else status)
     if status == "broken link":
-        return "no valid previous leg (broken link: nothing known)"
+        return "no valid previous leg (broken link)"
     if status == "no previous leg":
         return "no previous leg (first flight of this aircraft in the data)"
     return status

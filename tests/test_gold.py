@@ -751,7 +751,7 @@ def test_days_to_holiday_signed_and_clipped():
                                      "2025-12-29", "2026-01-03", "2026-07-03", "2025-08-15"]))
     out = days_to_holiday(days, major_holidays(range(2024, 2028)))
     # Thanksgiving 2025-11-27: -2, 0, +3; Dec 28 = Christmas +3, Dec 29 = New Year -3;
-    # Jan 3 = New Year +2; July 3 2026 = -1 (the observed day off is not used); mid-August = +7
+    # Jan 3 = New Year +2; July 3 2026 = -1 (the observed day off is not used); mid-August = -7
     assert out.tolist() == [-2, 0, 3, 3, -3, 2, -1, -7]
 
 

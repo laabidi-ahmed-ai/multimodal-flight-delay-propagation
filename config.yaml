@@ -62,7 +62,7 @@ split:
 
 # Broken-chain rule (docs/project_plan.md section 5): max scheduled ground time (hours) between two
 # consecutive legs of the same tail before a new chain starts.
-# Chosen = 4 h on 2026-11-21 from notebook 01 section 9 (histogram valley at 4.0-4.5 h);
+# Chosen = 4 h on 2026-11-21 from notebook 01, "Project decision: 4 hours" (histogram valley at 4.0-4.5 h);
 # reason in docs/learning_log.md and docs/project_plan.md section 23.
 chain_break_ground_time_hours: 4
 

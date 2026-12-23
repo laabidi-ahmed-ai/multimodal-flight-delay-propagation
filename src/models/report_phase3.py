@@ -429,7 +429,7 @@ def rotation_groups_table(cfg: dict | None = None) -> pd.DataFrame:
         for label, preds in predictions.items():
             part = preds.loc[keys]
             rows.append({"flights in": name, "model": label, "flights": len(part),
-                         "late %": round(100 * part["y_dep_del15"].mean(), 1),
+                         "late %": round(100 * part["y_dep_del15"].astype("float64").mean(), 1),
                          "MAE (min)": round(metrics.mae(part["y_dep_delay"],
                                                         part["pred_delay"]), 2),
                          "ROC-AUC": round(metrics.roc_auc(part["y_dep_del15"],
