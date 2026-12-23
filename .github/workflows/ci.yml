@@ -1,0 +1,40 @@
+# Runs the linter and the tests that need no data. The tests marked "data" read the full
+# dataset, which is not in the repository: they run on the author's machine only.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    name: Linter and tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Get the code
+        uses: actions/checkout@v7
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      # On Linux, requirements.txt alone would install the GPU build of PyTorch (several GB).
+      # The CPU build of the same versions goes first: pip then keeps it.
+      - name: Install PyTorch (CPU build)
+        run: pip install $(grep -E '^torch(vision)?==' requirements.txt) --index-url https://download.pytorch.org/whl/cpu
+
+      - name: Install the other packages
+        run: pip install -r requirements.txt
+
+      - name: Run the linter
+        run: ruff check .
+
+      - name: Run the tests that need no data
+        run: python -m pytest -m "not data"

@@ -2,7 +2,7 @@
 name = "multimodal-flight-delay-propagation"
 version = "0.1.0"
 description = "Multimodal prediction of flight delays and their propagation along aircraft rotations"
-requires-python = ">=3.11"
+requires-python = ">=3.12"
 license = { text = "MIT" }
 
 [tool.ruff]

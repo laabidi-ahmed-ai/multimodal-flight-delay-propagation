@@ -1,10 +1,12 @@
 # ✈️ Multimodal Flight Disruption & Delay-Propagation Prediction
 
+[![CI](https://github.com/laabidi-ahmed-ai/multimodal-flight-delay-propagation/actions/workflows/ci.yml/badge.svg)](https://github.com/laabidi-ahmed-ai/multimodal-flight-delay-propagation/actions/workflows/ci.yml)
+
 **Predict whether a flight will be delayed, and whether that delay will spread to the same aircraft's next flight, by fusing flight records, weather text, radar images and aircraft rotations.**
 
 > - **It predicts**, 2 hours before departure: the delay, the chance of a delay of 15+ minutes, and the delay of the aircraft's next flight.
 > - **Test result** (1,181,748 flights of March–August 2026, scored once): mean absolute error (MAE) of 17.26 min, against 17.56 for XGBoost and 22.70 for a constant prediction; ROC-AUC 0.845. The gain over XGBoost is small (1.7 %).
-> - **Built:** the data pipeline, the models and a local replay demo. **Still planned:** written explanations, an API, Docker, CI, a live mode and an online demo.
+> - **Built:** the data pipeline, the models, a local replay demo and CI (linter and tests on GitHub at every push to `main`). **Still planned:** written explanations, an API, Docker, a live mode and an online demo.
 
 Part of **AeroGuard**, a multimodal AI project for safer, more efficient and more sustainable aviation, by team **CoreSix** (ESPRIT, Deep Learning — Multimodal).
 **Axis:** Operational Efficiency — operational disruption risk.
@@ -332,10 +334,11 @@ afternoons through the radar numbers (+0.32 min when removed), not through the i
 ### Demo (replay)
 
 ```bash
-.venv\Scripts\python.exe -m streamlit run app/streamlit_app.py
+# with the environment activated (see Getting started)
+python -m streamlit run app/streamlit_app.py
 ```
 
-Pick a hub, a date of the test months (March–August 2026) and one of its flights. The page shows what the frozen production model predicted 2 hours before departure (chance of a 15+ min delay, coloured with the thresholds frozen on validation, the expected delay and the aircraft's next flight) next to what really happened, together with the weather text and radar images the model had at that moment. The app only reads saved results: nothing is trained or scored live. The first load takes about a minute and about 2.5 GB of memory. It needs the data folder and the saved Phase 4 results.
+Pick a hub, a date of the test months (March–August 2026) and one of its flights. The page shows what the frozen production model predicted 2 hours before departure (chance of a 15+ min delay, coloured with the thresholds frozen on validation, the expected delay and the aircraft's next flight) next to what really happened, together with the weather text and radar images the model had at that moment. The next flight's delay was predicted for 66 % of the test flights only: those followed by a valid next flight of the same aircraft (same airport, at most 4 hours on the ground, flown). The app only reads saved results: nothing is trained or scored live. The first load takes about a minute and about 2.5 GB of memory. It needs the data folder and the saved Phase 4 results.
 
 ### Planned (Phases 5–6)
 
@@ -348,13 +351,13 @@ Pick a hub, a date of the test months (March–August 2026) and one of its fligh
 ## Tech stack
 
 **Used today**
-- **Data:** Python 3.11+, pandas, DuckDB (SQL), Parquet, pandera (data checks)
+- **Data:** Python 3.12+, pandas, DuckDB (SQL), Parquet, pandera (data checks)
 - **Models:** XGBoost, scikit-learn (metrics), PyTorch, torchvision, sentence-transformers, MLflow (tracking)
-- **Demo and code quality:** Streamlit, pytest, ruff
+- **Demo and code quality:** Streamlit, pytest, ruff, GitHub Actions (CI)
 
 **Planned**
 - **Explanations:** SHAP, LLM texts with checked numbers
-- **Serving:** FastAPI, Docker, GitHub Actions (CI), pydeck (map), Hugging Face Spaces (hosting)
+- **Serving:** FastAPI, Docker, pydeck (map), Hugging Face Spaces (hosting)
 
 ---
 
@@ -366,7 +369,8 @@ multimodal-flight-delay-propagation/
 ├── LICENSE
 ├── config.yaml             # data folders, airports, dates, split, T_pred offset
 ├── pyproject.toml          # ruff and pytest settings
-├── requirements.txt
+├── requirements.txt        # pinned versions
+├── .github/workflows/      # CI: linter and the tests that need no data
 ├── docs/                   # project plan, results, data-quality report
 ├── notebooks/              # exploration, data quality, results
 ├── sql/                    # DuckDB SQL of the Silver, Gold and Phase 3 tables
@@ -383,8 +387,8 @@ multimodal-flight-delay-propagation/
 
 ## Notebooks in reading order
 
-Notebooks 04 to 07 only read saved results (07 also reads the Gold rows of the test months): they
-never train a model.
+Notebooks 04a to 07 never train a model. 04a reads the Silver and Gold tables; the others read saved
+results (05 also reads the earlier flights of each aircraft, 07 the Gold rows of the test months).
 
 | Notebook | What it answers |
 |---|---|
@@ -403,7 +407,7 @@ never train a model.
 ## Getting started
 
 ```bash
-# 1. Clone and install (Python 3.11+)
+# 1. Clone and install (Python 3.12+)
 git clone https://github.com/laabidi-ahmed-ai/multimodal-flight-delay-propagation.git
 cd multimodal-flight-delay-propagation
 python -m venv .venv
@@ -441,7 +445,7 @@ Storage: about **49 GB** of raw data (46 GB of it radar crops), 3 GB for Silver 
 - [x] **Phase 2** — Bronze/Silver/Gold pipeline; data quality report; XGBoost baseline
 - [x] **Phase 3** — Text, image and rotation encoders
 - [x] **Phase 4** — Fusion models; ablation; every model frozen, then scored once on the test months; error analysis
-- [ ] **Phase 5** — Streamlit demo *(a first replay version exists)*; SHAP; LLM explanations; API; Docker; CI
+- [ ] **Phase 5** — Streamlit demo *(a first replay version exists)*; CI *(done)*; SHAP; LLM explanations; API; Docker
 - [ ] **Phase 6** — Deployment; cloud architecture note; documentation; demo video; presentation
 
 **Possible extensions:** GNN on rotations; monthly retraining with champion/challenger evaluation; additional airports.
