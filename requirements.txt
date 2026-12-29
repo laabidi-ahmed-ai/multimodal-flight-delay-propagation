@@ -1,52 +1,20 @@
-# Grouped by purpose. The versions are the ones the results were made with, on Python 3.12
-# (numpy and xgboost need 3.12 or later).
+# The packages of the API, which the rest of the project needs too
+-r requirements-api.txt
 
-# --- Needed by the download scripts (src/ingest/) ---
-requests==2.34.2
-pyyaml==6.0.3
-pandas==3.0.6            # 3.1.0's compiled files are blocked by Windows Smart App Control on the author's PC
-pyarrow==25.0.1          # Parquet (radar_needed_hours.parquet)
+# What the downloads, the training, the demo, the notebooks and the tests add. The versions are the
+# ones the results were made with, on Python 3.12.
+
+# --- Download scripts (src/ingest/) ---
 airportsdata==20260905   # IATA -> ICAO, lat/lon, time zone
-tqdm==4.70.1             # progress bar (radar)
-numpy==2.5.4
-pillow==13.0.0           # read radar PNGs
 
-# --- Data processing and quality ---
-duckdb==2.0.0
-pandera==0.35.0
-
-# --- Holidays, weather parsing, plots ---
-holidays==0.107
-metar==2.0.2             # the python-metar library
-matplotlib==3.11.2
-
-# Classic ML
-scikit-learn==1.9.1
-xgboost==3.4.1
-
-# Deep learning. A plain install gives the CPU build on Windows but the much larger GPU (CUDA)
-# build on Linux; to get the CPU build there, install these two first, as the CI does:
-#   pip install torch==2.14.1 torchvision==0.29.1 --index-url https://download.pytorch.org/whl/cpu
-# The Phase 3 runs used the CUDA build on the local GPU (docs/project_plan.md section 23):
-#   pip install torch==2.14.1+cu130 torchvision==0.29.1+cu130 --index-url https://download.pytorch.org/whl/cu130
-torch==2.14.1
-torchvision==0.29.1
-sentence-transformers==6.2.0
-transformers==5.21.0     # used by sentence-transformers: computes the text embeddings
-
-# Experiment tracking
+# --- Experiment tracking ---
 mlflow==3.17.2
-psutil==7.2.2            # memory use of every training run (src/models/tracking.py)
 
-# Demo
+# --- Demo ---
 streamlit==1.66.1
 
-# API (src/api/)
-fastapi==0.162.0
-uvicorn==0.54.0          # the server that runs it
-httpx2==2.16.0           # used by the test client of FastAPI (tests only)
-
-# Notebooks, tests, code quality
+# --- Notebooks, tests, code quality ---
 ipykernel==7.4.0
 pytest==9.1.1
+httpx2==2.16.0           # used by the test client of FastAPI
 ruff==0.17.3

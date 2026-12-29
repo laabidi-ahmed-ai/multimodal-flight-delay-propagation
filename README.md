@@ -6,7 +6,7 @@
 
 > - **It predicts**, 2 hours before departure: the delay, the chance of a delay of 15+ minutes, and the delay of the aircraft's next flight.
 > - **Test result** (1,181,748 flights of March–August 2026, scored once): mean absolute error (MAE) of 17.26 min, against 17.56 for XGBoost and 22.70 for a constant prediction; ROC-AUC 0.845. The gain over XGBoost is small (1.7 %).
-> - **Built:** the data pipeline, the models, a local replay demo, an API that predicts one flight, and CI (linter and tests on GitHub at every push to `main`). **Still planned:** written explanations, Docker, a live mode and an online demo.
+> - **Built:** the data pipeline, the models, a local replay demo, an API that predicts one flight ([two Docker commands](#api), no data needed), and CI (linter, tests and a trial of the Docker image on GitHub at every push to `main`). **Still planned:** written explanations, a live mode and an online demo.
 
 Part of **AeroGuard**, a multimodal AI project for safer, more efficient and more sustainable aviation, by team **CoreSix** (ESPRIT, Deep Learning — Multimodal).
 **Axis:** Operational Efficiency — operational disruption risk.
@@ -354,15 +354,32 @@ Pick a hub, a date of the test months (March–August 2026) and one of its fligh
 
 It predicts one flight from the facts known 2 hours before departure.
 
+### Run it with Docker
+
+No data and no Python are needed. In a clone of this repository:
+
+```bash
+docker build -t aeroguard-api .
+docker run --rm -p 8000:8000 aeroguard-api    # then open http://127.0.0.1:8000/docs
+```
+
+The build downloads the frozen models (143 MB) from the release [models-v1](https://github.com/laabidi-ahmed-ai/multimodal-flight-delay-propagation/releases/tag/models-v1) and stops if their SHA-256 is not the expected one. The service is ready when its log says `Application startup complete`. It runs on the CPU and never calls the internet. Only the `/docs` page needs it: the browser loads its display files from there.
+
+At every push to `main`, the CI builds this image, starts it without any network, sends the three example requests and compares the answers with the known ones.
+
+### Run it without Docker
+
 ```bash
 # with the environment activated (see Getting started)
 python -m src.api.bundle              # once: gathers the frozen models in one folder (about 200 MB)
 python -m uvicorn src.api.main:app    # then open http://127.0.0.1:8000/docs
 ```
 
-The first command needs the saved Phase 4 results and writes the **bundle**, `<data_dir>/serving/`, which is not in this repository. The service reads nothing else, never calls the internet, and refuses to start if a file of the bundle is missing, changed or added. The environment variable `AEROGUARD_BUNDLE` can name another folder. Only the `/docs` page needs the internet: the browser loads its display files from there.
+The first command needs the saved Phase 4 results and writes the **bundle**, `<data_dir>/serving/`. Without these results, unpack the file of the release and give the path of its `serving` folder in the environment variable `AEROGUARD_BUNDLE`. The service reads nothing but the bundle, and refuses to start if one of its files is missing, changed or added.
 
-One call, with a ready-made request (a real flight of the validation period):
+### One call
+
+With a ready-made request (a real flight of the validation period):
 
 ```bash
 curl -s http://127.0.0.1:8000/examples/alert -o request.json
@@ -404,12 +421,12 @@ This flight really left 102 minutes late.
 **Used today**
 - **Data:** Python 3.12+, pandas, DuckDB (SQL), Parquet, pandera (data checks)
 - **Models:** XGBoost, scikit-learn (metrics), PyTorch, torchvision, sentence-transformers, MLflow (tracking)
-- **API:** FastAPI, uvicorn
+- **API:** FastAPI, uvicorn, Docker
 - **Demo and code quality:** Streamlit, pytest, ruff, GitHub Actions (CI)
 
 **Planned**
 - **Explanations:** SHAP, LLM texts with checked numbers
-- **Serving:** Docker, pydeck (map), Hugging Face Spaces (hosting)
+- **Online demo:** Hugging Face Spaces (hosting), pydeck (map)
 
 ---
 
@@ -421,8 +438,11 @@ multimodal-flight-delay-propagation/
 ├── LICENSE
 ├── config.yaml             # data folders, airports, dates, split, T_pred offset
 ├── pyproject.toml          # ruff and pytest settings
-├── requirements.txt        # pinned versions
-├── .github/workflows/      # CI: linter and the tests that need no data
+├── requirements-api.txt    # packages of the API, pinned versions
+├── requirements.txt        # the same, and those of the rest of the project
+├── Dockerfile              # the API in a container
+├── .dockerignore           # the only files the image may take from the repository
+├── .github/workflows/      # CI: linter, tests that need no data, trial of the Docker image
 ├── docs/                   # project plan, results, data-quality report
 ├── notebooks/              # exploration, data quality, results
 ├── sql/                    # DuckDB SQL of the Silver, Gold and Phase 3 tables
@@ -465,7 +485,7 @@ git clone https://github.com/laabidi-ahmed-ai/multimodal-flight-delay-propagatio
 cd multimodal-flight-delay-propagation
 python -m venv .venv
 # Windows: .venv\Scripts\activate    |   macOS/Linux: source .venv/bin/activate
-# Linux without a GPU: install the CPU build of PyTorch first (command in requirements.txt)
+# Linux without a GPU: install the CPU build of PyTorch first (command in requirements-api.txt)
 pip install -r requirements.txt
 
 # 2. Check the code, no data needed (about 2 minutes)
@@ -499,7 +519,7 @@ Storage: about **49 GB** of raw data (46 GB of it radar crops), 3 GB for Silver 
 - [x] **Phase 2** — Bronze/Silver/Gold pipeline; data quality report; XGBoost baseline
 - [x] **Phase 3** — Text, image and rotation encoders
 - [x] **Phase 4** — Fusion models; ablation; every model frozen, then scored once on the test months; error analysis
-- [ ] **Phase 5** — Streamlit demo *(a first replay version exists)*; CI *(done)*; API for one flight *(done)*; SHAP; LLM explanations; Docker
+- [ ] **Phase 5** — Streamlit demo *(a first replay version exists)*; CI *(done)*; API for one flight, with its Docker image *(done)*; SHAP; LLM explanations
 - [ ] **Phase 6** — Deployment; cloud architecture note; documentation; demo video; presentation
 
 **Possible extensions:** GNN on rotations; monthly retraining with champion/challenger evaluation; additional airports.
@@ -540,7 +560,8 @@ This project extends that line of work by:
 ## License and data terms
 
 - **Code:** MIT License (see `LICENSE`).
-- **Data:** not redistributed here. Each source keeps its own terms (BTS, Iowa Environmental Mesonet, `airportsdata`). Aeolus data, if used for comparison, is CC BY-NC 4.0.
+- **Models** (release [models-v1](https://github.com/laabidi-ahmed-ai/multimodal-flight-delay-propagation/releases/tag/models-v1)): MIT License for those trained here. The release also holds two encoders of other projects, unchanged, each under its own licence: MiniLM (Apache 2.0) and the ResNet18 of torchvision (BSD 3-Clause; trained on ImageNet, whose images are for non-commercial research and education).
+- **Data:** the dataset is not redistributed here. The same release holds a very small part of it: three example requests (schedules and delays from BTS, weather texts and radar images from the Iowa Environmental Mesonet) and a table of airports (`airportsdata`). Each source keeps its own terms. Aeolus data, if used for comparison, is CC BY-NC 4.0.
 
 ---
 

@@ -25,7 +25,7 @@ import torch
 from fastapi.testclient import TestClient
 from PIL import Image
 
-from src.api import bundle, examples, main, predictor, tables
+from src.api import bundle, check_examples, examples, main, predictor, tables
 from src.api.features import model_inputs
 from src.api.schemas import PredictionRequest
 from src.api.tables import Reference, silver_tables
@@ -606,9 +606,39 @@ def test_the_examples_are_validation_flights():
     assert all(key[:7] in examples.MONTHS for key, _ in examples.EXAMPLES.values())
 
 
+# ---- the check of a running API (the CI runs it inside the Docker container) ---------------------
+
+def test_every_example_has_a_known_answer():
+    assert check_examples.KNOWN.keys() == examples.EXAMPLES.keys()
+    assert all(known.keys() == check_examples.TOLERANCE.keys()
+               for known in check_examples.KNOWN.values())
+
+
+def test_the_check_of_a_running_api_finds_an_answer_too_far(client, monkeypatch):
+    def ask(url: str, body: dict | None = None) -> dict:
+        path = url.removeprefix(check_examples.ADDRESS)
+        return (client.get(path) if body is None else client.post(path, json=body)).json()
+
+    def check(known: dict) -> None:
+        monkeypatch.setattr(check_examples, "KNOWN", {"storm": known})
+        check_examples.main()
+
+    monkeypatch.setattr(check_examples, "ask", ask)
+    monkeypatch.setattr("sys.argv", ["check_examples"])
+    answer = client.post("/predict", json=base_request()).json()
+    known = {field: answer[field] for field in check_examples.TOLERANCE}
+    check(known)
+    for field, tolerance in check_examples.TOLERANCE.items():
+        check({**known, field: known[field] + tolerance})                      # at the limit
+        with pytest.raises(SystemExit, match=f"storm: {field} is"):
+            check({**known, field: known[field] + 1.5 * tolerance})
+
+
 # ---- the real bundle -----------------------------------------------------------------------------
 
 REAL_BUNDLE = Path(CFG["data_dir"]) / "serving"
+# how far from the saved predictions the API may be: minutes, chance, next flight's minutes
+NEAR, NEAR_CHANCE, NEAR_NEXT = check_examples.TOLERANCE.values()
 # the 5 other inputs are counts of flights given by the caller: here, copied from Gold
 COMPUTED = [c for c in data.FEATURES if not c.startswith(("x_traffic_", "x_net_"))]
 GROUPS = {          # name: which validation flights (a condition on their Gold row)
@@ -657,10 +687,10 @@ def test_validation_flights_match_gold_and_the_saved_predictions(real, group):
         assert differ == [], key
         minutes, chance, next_minutes = service.scores(inputs)["average"]
         want = saved.loc[key]
-        assert minutes == pytest.approx(want["pred_delay"], abs=0.1), key
-        assert chance == pytest.approx(want["pred_late15"], abs=0.002), key
+        assert minutes == pytest.approx(want["pred_delay"], abs=NEAR), key
+        assert chance == pytest.approx(want["pred_late15"], abs=NEAR_CHANCE), key
         if pd.notna(want["pred_next_delay"]):
-            assert next_minutes == pytest.approx(want["pred_next_delay"], abs=0.2), key
+            assert next_minutes == pytest.approx(want["pred_next_delay"], abs=NEAR_NEXT), key
 
 
 @pytest.mark.data
@@ -679,7 +709,8 @@ def test_the_real_service_works_without_internet(real, monkeypatch):
         for name, (key, _) in examples.EXAMPLES.items():
             answer = service.post("/predict", json=service.get(f"/examples/{name}").json()).json()
             assert answer["expected_delay_min"] == pytest.approx(saved.at[key, "pred_delay"],
-                                                                 abs=0.1)
+                                                                 abs=NEAR)
             assert answer["chance_late_15_min"] == pytest.approx(saved.at[key, "pred_late15"],
-                                                                 abs=0.002)
+                                                                 abs=NEAR_CHANCE)
+            assert check_examples.differences(answer, check_examples.KNOWN[name]) == []
     assert asked == []

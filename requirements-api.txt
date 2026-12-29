@@ -1,0 +1,41 @@
+# The packages of the API (src/api/): the Docker image installs this file only.
+# The rest of the project needs them too: requirements.txt includes this file, so that each version
+# is written once. They are the versions the results were made with, on Python 3.12 (numpy and
+# xgboost need 3.12 or later).
+
+# --- The service ---
+fastapi==0.162.0
+uvicorn==0.54.0          # the server that runs it
+
+# --- Tables ---
+numpy==2.5.4
+pandas==3.0.6            # 3.1.0's compiled files are blocked by Windows Smart App Control on the author's PC
+pyarrow==25.0.1          # Parquet
+duckdb==2.0.0            # runs the files of sql/
+pandera==0.35.0          # checks the tables
+pyyaml==6.0.3
+
+# --- Holidays, weather texts, radar images ---
+holidays==0.107
+metar==2.0.2             # the python-metar library
+pillow==13.0.0           # reads the radar PNGs
+
+# --- Models ---
+scikit-learn==1.9.1
+xgboost==3.4.1           # on Linux it brings a GPU library: the Docker image takes xgboost-cpu instead
+
+# Deep learning. A plain install gives the CPU build on Windows but the much larger GPU (CUDA)
+# build on Linux; to get the CPU build there, install these two first, as the CI does:
+#   pip install $(grep -E '^torch(vision)?==' requirements-api.txt) --index-url https://download.pytorch.org/whl/cpu
+# The Phase 3 runs used the CUDA build on the local GPU (docs/project_plan.md section 23):
+#   pip install torch==2.14.1+cu130 torchvision==0.29.1+cu130 --index-url https://download.pytorch.org/whl/cu130
+torch==2.14.1
+torchvision==0.29.1
+sentence-transformers==6.2.0
+transformers==5.21.0     # used by sentence-transformers: computes the text embeddings
+
+# --- Not used to predict, but imported by the code that the API shares with the rest ---
+matplotlib==3.11.2       # charts
+requests==2.34.2         # downloads (src/ingest/)
+tqdm==4.70.1             # progress bars
+psutil==7.2.2            # memory use of every training run (src/models/tracking.py)

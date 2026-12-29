@@ -5,7 +5,7 @@
 
 > The detailed plan of the project: objective, data, rules, phases and the decisions log (§23). The public-facing presentation is `README.md`. Section numbers are stable: §23 is always the decisions log. Numbers 15, 18 and 20 are missing on purpose: the code and the documents refer to sections by number, so the other sections kept theirs.
 >
-> **Status (December 2026):** phases 1 to 4 are done. Phase 5 has started: the replay demo, the API and the CI exist. Docker, the written explanations, the live mode, the map and the online version are planned, not built.
+> **Status (December 2026):** phases 1 to 4 are done. Phase 5 has started: the replay demo, the API with its Docker image and the CI exist. The written explanations, the live mode, the map and the online version are planned, not built.
 
 ---
 
@@ -303,11 +303,10 @@ Rule: **every tool must solve a real problem in this project.**
 ### Used
 - **Data:** Python 3.12 or later, pandas, **DuckDB** (SQL), Parquet, **pandera** (data checks), `airportsdata`, `python-metar`, `holidays`, Pillow / NumPy (radar crops)
 - **Models:** XGBoost, scikit-learn (metrics), PyTorch, torchvision (ResNet18), sentence-transformers (text embeddings), **MLflow** (experiment tracking, local files)
-- **API:** FastAPI, run by uvicorn (one flight, `src/api/`)
+- **API:** FastAPI, run by uvicorn (one flight, `src/api/`), in a **Docker** image
 - **Demo and code quality:** Streamlit (replay demo), pytest, ruff, **GitHub Actions** (CI), Mermaid (diagram in the README)
 
 ### Planned
-- **Docker** for the API
 - **Explanations:** SHAP; an LLM API with a free tier or a small open-source model (Hugging Face), with checked numbers
 - **Online demo:** Hugging Face Spaces, with a pydeck map of an aircraft's chain of flights
 - **Optional:** a Databricks test, a few Gold SQL steps for one month (July 2025) run in Spark SQL and compared with the local tables
@@ -333,7 +332,12 @@ Rule: **every tool must solve a real problem in this project.**
 ```
 multimodal-flight-delay-propagation/
 ├── README.md                  # final project presentation
-├── pyproject.toml / requirements.txt
+├── pyproject.toml
+├── requirements-api.txt       # the 21 packages of the API, pinned: all the Docker image installs
+├── requirements.txt           # includes requirements-api.txt, then what the rest of the project adds
+├── Dockerfile                 # the API in a container: CPU packages, src/, sql/, and the models of the
+│                              #   GitHub Release models-v1, checked with their SHA-256
+├── .dockerignore              # excludes everything, then allows only what the Dockerfile copies
 ├── config.yaml                # data_dir, airports, date ranges, T_pred offset
 │
 │   DATA LIVES OUTSIDE THE REPO, at config.data_dir (e.g. C:\data\flight-delay\):
@@ -424,13 +428,16 @@ multimodal-flight-delay-propagation/
 │   │                          #   before the first test row was read), phase4_test_window.json
 │   │                          #   (rows, unseen levels), phase4_test_flights.parquet (storm day,
 │   │                          #   radar gap of every test flight)
-│   └── serving/               # the bundle of the API, written by python -m src.api.bundle (about 200 MB;
-│                              #   the environment variable AEROGUARD_BUNDLE names another folder): the
-│                              #   3 XGBoost models, the fusion, ResNet18, MiniLM, the thresholds and
-│                              #   test results (model.json), the config values the training data was
-│                              #   built with (rules.json), the airports, the usual METAR minute of
-│                              #   each station, the radar scale, the example requests; manifest.json =
-│                              #   SHA-256 of every file, checked at each start of the API
+│   ├── serving/               # the bundle of the API, written by python -m src.api.bundle (about 200 MB;
+│   │                          #   the environment variable AEROGUARD_BUNDLE names another folder): the
+│   │                          #   3 XGBoost models, the fusion, ResNet18, MiniLM, the thresholds and
+│   │                          #   test results (model.json), the config values the training data was
+│   │                          #   built with (rules.json), the airports, the usual METAR minute of
+│   │                          #   each station, the radar scale, the example requests; manifest.json =
+│   │                          #   SHA-256 of every file, checked at each start of the API
+│   ├── aeroguard-models-v1.tar.gz   # serving/ and THIRD_PARTY_LICENSES.txt, packed for the release
+│   │                          #   models-v1 (step 5.5)
+│   └── THIRD_PARTY_LICENSES.txt     # origin and licence of the files that come from other projects
 ├── notebooks/
 │   ├── 01_explore_bts.ipynb
 │   ├── 02_explore_weather_radar.ipynb
@@ -543,7 +550,8 @@ multimodal-flight-delay-propagation/
 │                              #   functions that built Gold), predictor.py (the two frozen models,
 │                              #   their average, the answer), bundle.py (CLI: builds and checks the
 │                              #   bundle), examples.py (CLI: requests written from real validation
-│                              #   flights)
+│                              #   flights), check_examples.py (CLI: compares the answers of a running
+│                              #   API to these requests with the known ones; used by the CI)
 ├── app/                       # streamlit_app.py (replay demo)
 ├── tests/                     # pytest tests (see section 10); conftest.py skips the tests marked
 │                              #   data when the data folder is not on the machine
@@ -552,7 +560,7 @@ multimodal-flight-delay-propagation/
 │   ├── learning_log.md        # dated decisions and the decision rules read by the code
 │   ├── data_quality_report.md # GENERATED by python -m src.transform.quality_report
 │   └── results.md             # model results: validation in Phase 2, the test months once in Phase 4
-└── .github/workflows/ci.yml   # linter and the tests that need no data
+└── .github/workflows/ci.yml   # linter, tests that need no data, trial of the Docker image
 ```
 
 ---
@@ -581,7 +589,7 @@ multimodal-flight-delay-propagation/
 | 2 | Pipeline and baseline | Done |
 | 3 | One deep model per modality | Done |
 | 4 | Fusion and analysis (heart of the project) | Done |
-| 5 | Explanations, LLM and demo | Started: the replay demo, the API and the CI exist |
+| 5 | Explanations, LLM and demo | Started: the replay demo, the API with its Docker image and the CI exist |
 | 6 | Finish and present | Planned |
 
 ---
@@ -932,7 +940,7 @@ group, the average − XGBoost MAE difference with a day-block interval in each 
 
 ### PHASE 5: Explanations, LLM and demo
 
-The replay demo, the API and the CI are built. Order of what is left: Docker for the API (5.5), then SHAP and the LLM briefing (5.1, 5.2), then the online version (phase 6).
+The replay demo, the API with its Docker image and the CI are built. Order of what is left: SHAP and the LLM briefing (5.1, 5.2), then the online version (phase 6).
 
 #### Step 5.1: SHAP
 - [ ] SHAP on XGBoost: global importance + per-flight top reasons
@@ -972,9 +980,19 @@ The replay demo, the API and the CI are built. Order of what is left: Docker for
 - [ ] **pydeck map:** airports + flight legs; the selected aircraft's chain coloured by predicted delay (green → red)
 
 #### Step 5.5: Docker + CI
-- [ ] `Dockerfile` for API + app
+- [x] `Dockerfile` for the API, from the public repository alone: `docker build -t aeroguard-api .`, then `docker run --rm -p 8000:8000 aeroguard-api`. CPU packages only, a user that is not root, a health check on `/health`
+- [x] The models in a GitHub Release (tag `models-v1`), downloaded by the build and checked with their SHA-256
+- [x] `.dockerignore` excludes everything, then allows only what the `Dockerfile` copies
+- [ ] The app in a container (with the online version, step 6.1)
 - [x] `.github/workflows/ci.yml` runs `ruff` + the tests that need no data, at every push to `main` and every pull request
+- [x] Second CI job, after the tests: it builds the image, prints its size, starts it without any network, waits until it is healthy, sends the three examples from inside the container and compares the answers with the known ones (`python -m src.api.check_examples`)
 - [x] README badge: CI status
+
+**Tests** (`tests/test_api.py`)
+- [x] `test_the_check_of_a_running_api_finds_an_answer_too_far`, `test_every_example_has_a_known_answer`
+- [x] `test_the_real_service_works_without_internet` (real data) also compares the three answers with the known ones
+
+**To publish other models:** build the bundle again, then pack it in `data_dir`, with a new number: `python -m tarfile -c aeroguard-models-v2.tar.gz serving THIRD_PARTY_LICENSES.txt`. The new release gets its own tag; its address and SHA-256 go into the `Dockerfile`, the new answers into `src/api/check_examples.py`. The file of a release is never replaced: every older version of the `Dockerfile` needs it.
 
 **Phase 5 exit criteria:**
 - [ ] Deliverable done: working demo + passing CI.
@@ -1075,9 +1093,9 @@ The LLM layer is not built yet; these are the rules it must follow.
 | Piece | Today | Planned, or possible extension |
 |---|---|---|
 | Tracking | MLflow for every run | Model registry with versions |
-| Tests | pytest for time, joins, leakage, models and the API; pandera schemas for Silver and Gold | Test of the Docker image |
-| CI | GitHub Actions runs the linter and the tests that need no data | Small training smoke test |
-| Packaging | The API reads everything from one folder, checked at start-up | Dockerfile (planned); separate API / app images |
+| Tests | pytest for time, joins, leakage, models and the API; pandera schemas for Silver and Gold; the Docker image tried with the real models | Test of the app |
+| CI | GitHub Actions runs the linter and the tests that need no data, then builds and tries the Docker image of the API | Small training smoke test |
+| Packaging | Docker image of the API; its models come from a GitHub Release and are checked at the build and at each start | Image of the app; image published in a registry |
 | Deployment | The replay demo and the API run on the PC | Hugging Face Spaces (planned) |
 | Data refresh | Download scripts, resumable, started by hand | Daily METAR/TAF/radar ingestion; monthly BTS retraining, champion vs. challenger, replayed over 2026 |
 
@@ -1120,7 +1138,7 @@ The LLM layer is not built yet; these are the rules it must follow.
 - [ ] SHAP
 - [x] GitHub Actions CI
 - [x] API
-- [ ] Docker for the API
+- [x] Docker for the API
 
 **Could**
 - [ ] GNN on rotations
@@ -1276,3 +1294,4 @@ The LLM layer is not built yet; these are the rules it must follow.
 | 2026-12 | **Databricks, Kaggle and Colab not used.** Silver and Gold are built with DuckDB and Python on one PC (about 45 minutes for the 32 months; the build logs add up to about 90 minutes, because several parts run at once), and the deep models were trained on its GPU. The four 2026-10 rows about these tools are marked "superseded". A Databricks test stays planned, as an option: a few Gold SQL steps for one month (July 2025) run in Spark SQL and compared with the local tables | One PC was enough |
 | 2026-12 | **An API that predicts one flight, without a second version of the rules.** `src/api/` (FastAPI) turns a request of raw facts (schedule, the aircraft's earlier flights, METAR / TAF texts, radar PNGs, 5 counts of flights at the airports) into small tables shaped like Silver, with the Silver functions, then calls the functions that built the training data (`gold.gold_month`, `gold.build_legs`, `rotation.rotation_legs_month`, `units`) and the two frozen models. What was not known at `T_pred` minus the margin of its source never enters a table; the answer lists it. Weather and radar are optional. The service reads one folder, the bundle (`python -m src.api.bundle` → `<data_dir>/serving/`, 196 MB): model files checked against `phase4_freeze.json`, SHA-256 of every file checked at each start | Rules written twice drift apart without any error. **Check:** 200 validation flights sent as requests (schedule and delays from the BTS columns of Silver, weather and radar from the raw files): the 79 inputs computed by the service are identical to Gold, and XGBoost too; the average differs by at most 0.023 min and 0.0002 in chance (CPU against GPU rounding). The 5 other inputs are counts given by the caller: counted as the request describes them, they equal Gold on the 327,798 validation flights before 28 February. **Traps:** a flight that was due and has not left has no delay; left empty, it would read `no delay data`, never seen in training (UA 374 on 2026-02-07: chance 0.46 instead of 0.98), so it becomes `late, still on the ground`. The usual minute of a station's METAR is saved in the bundle, a request is too short to find it. Two forecasts can be issued at the same minute (about 3,000 times in the data): the last one of the list counts. **Limits:** the caller must count flights as BTS does (US domestic flights of the reporting airlines) and send at least the aircraft's last flight, even from the day before: a flight without any was 0.07 % of the training flights. Nothing is downloaded live |
 | 2026-12 | **What the API refuses, and what it passes over.** Refused with a 422 that names the fact: a request sent before `T_pred` (the answer says from what time); a METAR whose text carries another station, or another day, hour and minute, than the request; the same earlier flight twice; a delay outside −1,440 to 10,080 min, a count above 1,000, a date or a time outside December 2023 to 2099. Passed over and listed in `ignored`, so that the one before is used: a TAF with a first or FM group without wind and visibility, or with a text that stops the parser (`1/00SM`), and a METAR that says `NIL`. Skipped and listed: an earlier flight in the repeated or missing hour of a clock change, as in Gold. The `=` that ends a bulletin is removed. The service also refuses to start when a file was added to the bundle | Each of these mistakes gave another prediction without a word, or a server error. Sent too early, a flight of the aircraft that is not due yet was read as late: 61 min and a chance of 0.92, against 3 min and 0.18 once it has left on time. With `+TSRA=`, the storm of a forecast was lost (147 min instead of 188). **The rules on the history before March 2026:** of 7,453,062 METARs, one is refused (a garbled text) and 3,370 have no station and time, which is accepted; of 5,644,817 first and FM groups, 36 have neither wind nor visibility, all empty bulletins; over 15,139,720 flights, the delays go from −128 to 4,352 min, and 7 times the same flight appears twice for one aircraft, each time cancelled and flown under another number (the caller sends the one that flies) |
+| 2026-12 | **The API in a Docker image that anyone can build from the public repository.** The `Dockerfile` (`python:3.12-slim`) installs the 21 packages of `requirements-api.txt` in their CPU builds, copies `src/` and `sql/`, and takes the bundle from a file of the GitHub Release `models-v1` (143 MB): the build stops if its SHA-256 is not the one written in the `Dockerfile`. The service runs as a user that is not root and cannot change the code or the models. `.dockerignore` excludes everything, then allows `requirements-api.txt`, the `.py` files of `src/` and the `.sql` files of `sql/`. `requirements.txt` includes `requirements-api.txt`, so each version is written once. At every push, a second CI job builds the image, starts it with `--network none` and compares its answers to the three example requests with the known ones, with the tolerances of `tests/test_api.py` (0.1 min, 0.002 in chance, 0.2 min for the next flight) | The dataset, the caches and the results (about 90 GB) are on one PC: without the models, nobody else could run the API. They are too large for git (196 MB), and the SHA-256 ties each version of the code to its models. `--network none` shows that the image holds everything the service needs. On Linux, `xgboost` brings a GPU library of 207 MB: the image takes `xgboost-cpu`, the same version without it, and PyTorch from its CPU index. **Public since then:** the trained models, two encoders of other projects (MiniLM, Apache 2.0; the ResNet18 of torchvision, BSD 3-Clause, trained on ImageNet), whose licences are in the archive, and the data of three validation flights. **Limits:** the image is built by each user, not published in a registry; the packages that the 21 ones need are not pinned, so a later build can differ; the demo is not in it |

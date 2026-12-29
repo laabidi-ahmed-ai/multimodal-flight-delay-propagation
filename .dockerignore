@@ -1,0 +1,6 @@
+# Everything is excluded, then only what the Dockerfile copies is allowed back: a private note, a key
+# or data left in the folder can never enter an image.
+*
+!requirements-api.txt
+!src/**/*.py
+!sql/**/*.sql
