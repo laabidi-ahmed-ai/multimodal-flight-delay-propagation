@@ -6,7 +6,7 @@
 
 > - **It predicts**, 2 hours before departure: the delay, the chance of a delay of 15+ minutes, and the delay of the aircraft's next flight.
 > - **Test result** (1,181,748 flights of March–August 2026, scored once): mean absolute error (MAE) of 17.26 min, against 17.56 for XGBoost and 22.70 for a constant prediction; ROC-AUC 0.845. The gain over XGBoost is small (1.7 %).
-> - **Built:** the data pipeline, the models, a local replay demo and CI (linter and tests on GitHub at every push to `main`). **Still planned:** written explanations, an API, Docker, a live mode and an online demo.
+> - **Built:** the data pipeline, the models, a local replay demo, an API that predicts one flight, and CI (linter and tests on GitHub at every push to `main`). **Still planned:** written explanations, Docker, a live mode and an online demo.
 
 Part of **AeroGuard**, a multimodal AI project for safer, more efficient and more sustainable aviation, by team **CoreSix** (ESPRIT, Deep Learning — Multimodal).
 **Axis:** Operational Efficiency — operational disruption risk.
@@ -25,6 +25,7 @@ Part of **AeroGuard**, a multimodal AI project for safer, more efficient and mor
 - [Evaluation](#evaluation)
 - [Results](#results)
 - [Demo](#demo)
+- [API](#api)
 - [Tech stack](#tech-stack)
 - [Repository structure](#repository-structure)
 - [Notebooks in reading order](#notebooks-in-reading-order)
@@ -119,6 +120,7 @@ flowchart LR
     F & XG --> A["Average of the two<br/>= production model"]
     A --> P["Saved predictions<br/>delay, chance of 15+ min,<br/>next flight's delay"]
     P --> U["Streamlit replay demo"]
+    A --> V["API: one flight"]
 ```
 
 **Data pipeline (medallion architecture)**
@@ -348,16 +350,66 @@ Pick a hub, a date of the test months (March–August 2026) and one of its fligh
 
 ---
 
+## API
+
+It predicts one flight from the facts known 2 hours before departure.
+
+```bash
+# with the environment activated (see Getting started)
+python -m src.api.bundle              # once: gathers the frozen models in one folder (about 200 MB)
+python -m uvicorn src.api.main:app    # then open http://127.0.0.1:8000/docs
+```
+
+The first command needs the saved Phase 4 results and writes the **bundle**, `<data_dir>/serving/`, which is not in this repository. The service reads nothing else, never calls the internet, and refuses to start if a file of the bundle is missing, changed or added. The environment variable `AEROGUARD_BUNDLE` can name another folder. Only the `/docs` page needs the internet: the browser loads its display files from there.
+
+One call, with a ready-made request (a real flight of the validation period):
+
+```bash
+curl -s http://127.0.0.1:8000/examples/alert -o request.json
+curl -s http://127.0.0.1:8000/predict -H "Content-Type: application/json" -d @request.json
+```
+
+Its answer (3 of the 16 facts are shown):
+
+```json
+{
+  "flight": "UA 374 ORD → LAX",
+  "departure_utc": "2026-02-07T20:40:00Z",
+  "t_pred_utc": "2026-02-07T18:40:00Z",
+  "expected_delay_min": 140.3,
+  "chance_late_15_min": 0.982,
+  "risk": "alert",
+  "next_flight_delay_min": 76.9,
+  "missing": [],
+  "ignored": [],
+  "facts": {
+    "previous leg of the aircraft": "still on the ground, at least 120 min late",
+    "planned ground time (buffer)": "78 min",
+    "origin: departures already known 15+ min late": "20% of 86 departures"
+  }
+}
+```
+
+This flight really left 102 minutes late.
+
+- **The request** holds raw facts: the schedule, the aircraft's earlier flights with their delays so far, five counts of flights at the two airports, METAR and TAF texts, radar images. Weather and radar are optional. What is later than `T_pred`, or cannot be read, is not used, and the answer says so (`ignored`).
+- **A request that cannot be right gets a 422 error** saying which fact is wrong: for example, sent before `T_pred`, an origin that is not a hub, an impossible delay, a weather report of another airport or another time.
+- **The same rules as in training:** a request goes through the code that built the training table. On 200 validation flights, the 79 inputs computed by the service were identical to that table (the 5 others are the counts given by the caller), and the predictions differed from the saved ones by at most 0.03 min and 0.0002 in chance.
+- **Limits:** the caller provides every fact; nothing is downloaded. On the CPU of the author's PC, a prediction takes about 2 seconds and the service uses 1.3 GB of memory.
+
+---
+
 ## Tech stack
 
 **Used today**
 - **Data:** Python 3.12+, pandas, DuckDB (SQL), Parquet, pandera (data checks)
 - **Models:** XGBoost, scikit-learn (metrics), PyTorch, torchvision, sentence-transformers, MLflow (tracking)
+- **API:** FastAPI, uvicorn
 - **Demo and code quality:** Streamlit, pytest, ruff, GitHub Actions (CI)
 
 **Planned**
 - **Explanations:** SHAP, LLM texts with checked numbers
-- **Serving:** FastAPI, Docker, pydeck (map), Hugging Face Spaces (hosting)
+- **Serving:** Docker, pydeck (map), Hugging Face Spaces (hosting)
 
 ---
 
@@ -378,7 +430,8 @@ multimodal-flight-delay-propagation/
 │   ├── ingest/             # download scripts (BTS, METAR, TAF, radar)
 │   ├── transform/          # UTC conversion, cleaning, parsing, Silver and Gold tables
 │   ├── features/           # rotation, traffic, holidays, weather text, radar images
-│   └── models/             # baselines, encoders, fusion, test scoring, error analysis
+│   ├── models/             # baselines, encoders, fusion, test scoring, error analysis
+│   └── api/                # API: one flight -> its prediction
 ├── app/                    # Streamlit replay demo
 └── tests/                  # pytest: time, joins, leakage, metrics, models
 ```
@@ -415,7 +468,7 @@ python -m venv .venv
 # Linux without a GPU: install the CPU build of PyTorch first (command in requirements.txt)
 pip install -r requirements.txt
 
-# 2. Check the code, no data needed (about 30 seconds)
+# 2. Check the code, no data needed (about 2 minutes)
 python -m pytest -m "not data"
 ```
 
@@ -446,7 +499,7 @@ Storage: about **49 GB** of raw data (46 GB of it radar crops), 3 GB for Silver 
 - [x] **Phase 2** — Bronze/Silver/Gold pipeline; data quality report; XGBoost baseline
 - [x] **Phase 3** — Text, image and rotation encoders
 - [x] **Phase 4** — Fusion models; ablation; every model frozen, then scored once on the test months; error analysis
-- [ ] **Phase 5** — Streamlit demo *(a first replay version exists)*; CI *(done)*; SHAP; LLM explanations; API; Docker
+- [ ] **Phase 5** — Streamlit demo *(a first replay version exists)*; CI *(done)*; API for one flight *(done)*; SHAP; LLM explanations; Docker
 - [ ] **Phase 6** — Deployment; cloud architecture note; documentation; demo video; presentation
 
 **Possible extensions:** GNN on rotations; monthly retraining with champion/challenger evaluation; additional airports.

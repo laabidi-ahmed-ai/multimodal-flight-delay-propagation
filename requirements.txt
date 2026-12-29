@@ -41,6 +41,11 @@ psutil==7.2.2            # memory use of every training run (src/models/tracking
 # Demo
 streamlit==1.66.1
 
+# API (src/api/)
+fastapi==0.162.0
+uvicorn==0.54.0          # the server that runs it
+httpx2==2.16.0           # used by the test client of FastAPI (tests only)
+
 # Notebooks, tests, code quality
 ipykernel==7.4.0
 pytest==9.1.1
