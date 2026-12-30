@@ -8,7 +8,8 @@
 > - **Test result** (1,181,748 flights of March–August 2026, scored once): mean absolute error (MAE) of 17.26 min, against 17.56 for XGBoost and 22.70 for a constant prediction; ROC-AUC 0.845. The gain over XGBoost is small (1.7 %).
 > - **Built:** the data pipeline, the models, a local replay demo, an API that predicts one flight ([two Docker commands](#api), no data needed), and CI (linter, tests and a trial of the Docker image on GitHub at every push to `main`). **Still planned:** written explanations, a live mode and an online demo.
 
-Part of **AeroGuard**, a multimodal AI project for safer, more efficient and more sustainable aviation, by team **CoreSix** (ESPRIT, Deep Learning — Multimodal).
+**Team project, individual part.** AeroGuard is a multimodal AI project for safer, more efficient and more sustainable aviation, by team **CoreSix** (ESPRIT, Deep Learning — Multimodal). This repository is the flight-delay part, designed and built by **Ahmed Laabidi**: data pipeline, models, evaluation, demo and API.
+
 **Axis:** Operational Efficiency — operational disruption risk.
 
 ---
@@ -363,9 +364,9 @@ docker build -t aeroguard-api .
 docker run --rm -p 8000:8000 aeroguard-api    # then open http://127.0.0.1:8000/docs
 ```
 
-The build downloads the frozen models (143 MB) from the release [models-v1](https://github.com/laabidi-ahmed-ai/multimodal-flight-delay-propagation/releases/tag/models-v1) and stops if their SHA-256 is not the expected one. The service is ready when its log says `Application startup complete`. It runs on the CPU and never calls the internet. Only the `/docs` page needs it: the browser loads its display files from there.
+The build downloads the frozen models (143 MB) from the release [models-v1](https://github.com/laabidi-ahmed-ai/multimodal-flight-delay-propagation/releases/tag/models-v1) and stops if their SHA-256 is not the expected one. The image takes about 3 GB on disk. The service is ready when its log says `Application startup complete`. It runs on the CPU and never calls the internet. Only the `/docs` page needs it: the browser loads its display files from there.
 
-At every push to `main`, the CI builds this image, starts it without any network, sends the three example requests and compares the answers with the known ones.
+At every push to `main`, the CI does the same trial on two machines, one with an Intel/AMD processor and one with an ARM processor (as in recent Macs): it builds this image, starts it without any network, sends the three example requests and compares the answers with the known ones.
 
 ### Run it without Docker
 
@@ -567,6 +568,7 @@ This project extends that line of work by:
 
 ## Author
 
-**Ahmed Laabidi** 
+**Ahmed Laabidi**, author of all the work in this repository (the flight-delay part of the AeroGuard team project).
+
 GitHub: [@laabidi-ahmed-ai](https://github.com/laabidi-ahmed-ai)
 

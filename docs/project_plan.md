@@ -985,7 +985,8 @@ The replay demo, the API with its Docker image and the CI are built. Order of wh
 - [x] `.dockerignore` excludes everything, then allows only what the `Dockerfile` copies
 - [ ] The app in a container (with the online version, step 6.1)
 - [x] `.github/workflows/ci.yml` runs `ruff` + the tests that need no data, at every push to `main` and every pull request
-- [x] Second CI job, after the tests: it builds the image, prints its size, starts it without any network, waits until it is healthy, sends the three examples from inside the container and compares the answers with the known ones (`python -m src.api.check_examples`)
+- [x] Second CI job, after the tests: it builds the image, prints its size, starts it without any network, waits until it is healthy, sends the three examples from inside the container and compares the answers with the known ones (`python -m src.api.check_examples`). First build on 2026-12-29, on Intel/AMD: the three answers within the tolerances, 2.95 GB on disk (`CONTENT SIZE`: 718 MB)
+- [x] This job runs on two machines, `ubuntu-latest` (Intel/AMD) and `ubuntu-24.04-arm` (ARM), with the same steps, answers and tolerances: recent Macs build the ARM image, which installs other package files. One machine that fails does not stop the other
 - [x] README badge: CI status
 
 **Tests** (`tests/test_api.py`)
@@ -1203,7 +1204,7 @@ The LLM layer is not built yet; these are the rules it must follow.
 - Aeolus shows random splits inflate AUC by ~0.057 on average vs. temporal splits: supports Golden rule 3.
 
 ### Our contribution
-> Aeolus (NeurIPS 2025) introduced tabular, flight-chain and graph modalities for delay prediction, using hourly weather numbers and chains built from flight numbers. We add two perceptual modalities — radar imagery (CNN) and METAR/TAF weather text (language-model embeddings) — build rotations from real aircraft tail numbers, enforce a strict operational prediction moment (only observations and forecasts already published 2 hours before departure), and measure each modality's contribution through ablation. Explanations with checked numbers and an online version are planned.
+> Aeolus (NeurIPS 2025) introduced tabular, flight-chain and graph modalities for delay prediction, using hourly weather numbers and chains built from flight numbers. This project adds two perceptual modalities — radar imagery (CNN) and METAR/TAF weather text (language-model embeddings) — builds rotations from real aircraft tail numbers, enforces a strict operational prediction moment (only observations and forecasts already published 2 hours before departure), and measures each modality's contribution through ablation. Explanations with checked numbers and an online version are planned.
 
 ---
 

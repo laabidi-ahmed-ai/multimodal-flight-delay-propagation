@@ -1,6 +1,6 @@
 # Runs the linter and the tests that need no data, then builds the Docker image of the API and tries
-# it with the real models. The tests marked "data" read the full dataset, which is not in the
-# repository: they run on the author's machine only.
+# it with the real models, on an Intel/AMD and on an ARM machine. The tests marked "data" read the
+# full dataset, which is not in the repository: they run on the author's machine only.
 name: CI
 
 on:
@@ -41,10 +41,16 @@ jobs:
       - name: Run the tests that need no data
         run: python -m pytest -m "not data"
 
+  # The same steps on two processors: Intel/AMD, and ARM, for which recent Macs build the image.
+  # The packages are other files there, but the answers must be the same.
   image:
-    name: Docker image of the API
+    name: Docker image of the API (${{ matrix.machine }})
     needs: checks
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false    # one machine that fails does not stop the other
+      matrix:
+        machine: [ubuntu-latest, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.machine }}
     timeout-minutes: 20
     steps:
       - name: Get the code
