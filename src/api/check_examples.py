@@ -3,9 +3,9 @@
     python -m src.api.check_examples                       (an API started on this computer)
     docker exec NAME python -m src.api.check_examples      (inside its container, as the CI does)
 
-The requests come from the API itself (GET /examples/{name}). An answer too far from the known one
-is printed and the exit code is 1. Only the standard library is used: the check shares no code with
-the service.
+The requests come from the API itself (GET /examples/{name}). An answer too far from the known one,
+or with another first reason, is printed and the exit code is 1. Only the standard library is used:
+the check shares no code with the service.
 """
 from __future__ import annotations
 
@@ -22,6 +22,10 @@ KNOWN = {
              "next_flight_delay_min": -3.4},
     "no_radar_no_taf": {"expected_delay_min": -4.9, "chance_late_15_min": 0.0808,
                         "next_flight_delay_min": -2.7}}
+# The strongest reason of each answer: its group and its direction
+FIRST_REASON = {"alert": ("the aircraft's previous flights", "raises"),
+                "calm": ("the aircraft's previous flights", "lowers"),
+                "no_radar_no_taf": ("the aircraft's previous flights", "lowers")}
 # How far another computer may be: processors do not all round alike. Used by tests/test_api.py too.
 TOLERANCE = {"expected_delay_min": 0.1, "chance_late_15_min": 0.002, "next_flight_delay_min": 0.2}
 
@@ -42,6 +46,12 @@ def differences(answer: dict, known: dict) -> list[str]:
             if abs(answer[field] - value) > TOLERANCE[field] + 1e-9]
 
 
+def first_reason(answer: dict) -> tuple[str, str]:
+    """(group, direction) of the strongest reason of an answer."""
+    reasons = answer["explanation"]["reasons"]
+    return (reasons[0]["group"], reasons[0]["effect"]) if reasons else ("no reason", "none")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Compare the answers of a running API to its "
                                                  "example requests with the known ones.")
@@ -50,8 +60,12 @@ def main() -> None:
     problems = []
     for name, known in KNOWN.items():
         answer = ask(f"{address}/predict", ask(f"{address}/examples/{name}"))
-        print(f"{name}: " + ", ".join(f"{field} {answer[field]}" for field in known))
+        first = first_reason(answer)
+        print(f"{name}: " + ", ".join([*(f"{field} {answer[field]}" for field in known),
+                                       f"first reason: {first[0]} ({first[1]})"]))
         problems += [f"{name}: {problem}" for problem in differences(answer, known)]
+        if first != FIRST_REASON[name]:
+            problems.append(f"{name}: the first reason is {first}, expected {FIRST_REASON[name]}")
     if problems:
         raise SystemExit("\n".join(["Not the known answers:", *problems]))
     print(f"The {len(KNOWN)} answers are the known ones.")

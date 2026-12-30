@@ -142,6 +142,18 @@ def test_known_inputs_say_only_what_was_known():
     assert broken["planned ground time (buffer)"] == "none (no valid previous leg)"
 
 
+@pytest.mark.parametrize(("left", "landed", "text"), [
+    (-10.0, 54.0, "arrived, +54 min vs schedule (left -10 min)"),
+    (40.0, -1.0, "arrived, -1 min vs schedule (left +40 min)"),
+    (np.nan, 54.0, "arrived, +54 min vs schedule"),
+    (-10.0, np.nan, "arrived, left -10 min vs schedule"),
+    (np.nan, np.nan, "arrived")])
+def test_a_landed_previous_leg_shows_its_two_delays(left, landed, text):
+    """One delay can hide the other: this aircraft left early and landed late."""
+    row = flight(x_prev_status="arrived", x_prev_dep_delay=left, x_prev_arr_delay=landed)
+    assert dict(d.known_inputs(row))["previous leg of the aircraft"] == text
+
+
 def test_bts_records_and_the_three_models():
     after = dict(d.bts_after_flight(flight()))
     assert list(after)[:2] == ["cause: weather", "cause: air traffic system"]   # largest first

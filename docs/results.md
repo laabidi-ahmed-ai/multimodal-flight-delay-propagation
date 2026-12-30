@@ -1,9 +1,10 @@
 # Results
 
-Model results, in the order they are produced. **So far: Phase 2, Phase 3 and Phase 4 parts 1–4:
-validation numbers for every choice (+ the summer window inside the training period for the
-weather encoders), then the frozen models scored once on the test months (§19) and where the
-production model fails on them (§20).**
+Model results, in the order they are produced. **So far: Phases 2 and 3, Phase 4
+parts 1–4, and the explanations of Phase 5: validation numbers for every choice (+ the summer
+window inside the training period for the weather encoders), then the frozen models scored once on
+the test months (§19), where the production model fails on them (§20), and which facts move the
+predicted chance (§21, validation).**
 Validation = January–February 2026: 59 days, 333,366 departures from the 10 hubs (`label_ok`
 rows: not cancelled, not diverted), 21.4 % of them late by 15 min or more. Test = March–August
 2026: 184 days, 1,181,748 departures, 26.7 % late; opened once on 2026-12-01, after every model
@@ -1411,6 +1412,68 @@ than 4 h):
 - This check has a limit: BTS does not say when a swap was decided, and a swap that leaves a
   possible schedule cannot be seen in its data, so it stays in every row. In real use, the airline's
   planned aircraft would replace the tail number.
+
+---
+
+## Phase 5 · Explanations (validation)
+
+### 21. Which facts move the predicted chance?
+
+**Main result.** The aircraft's previous flights move the chance of 15+ minutes late by far the
+most: 0.87 log-odds per flight on average, three times more than any other group of facts, and
+they are the strongest reason for 71 % of the flights. Then come the delays already known at the
+origin and the planned ground time (0.29 each) and the airline and route (0.26). On an ordinary
+winter flight, weather and radar count little. The permutation importance of section 6 gives
+almost the same order.
+
+**How it was done.** The API gives the reasons of each prediction (`src/explain/reasons.py`). They
+explain the XGBoost chance model, half of the production average. XGBoost computes the
+contribution of each of its 81 inputs itself (its SHAP value, in log-odds: +0.7 doubles the odds
+of a late departure, −0.7 halves them). The inputs are put in 8 groups, and the contribution of a
+group is the sum of those of its inputs. The table gives the average size of this sum, whatever
+its sign, over a fixed random 10 % of the validation flights (33,337 flights, all 59 days, seed
+2026; standard error 0.004 at most). The last column adds up the ROC-AUC drops of section 6 over
+the inputs of the group. Nothing is trained or chosen, and no test month is read. Every number of
+this section comes from one command, about 1 minute: `python -m src.explain.global_view`.
+
+| Group of facts | Inputs | Average size of the contribution (log-odds) | Strongest reason for (% of the flights) | ROC-AUC drop, added up |
+|---|---|---|---|---|
+| the aircraft's previous flights | 8 | 0.87 | 71.3 | 0.115 |
+| delays already known at the origin | 1 | 0.29 | 4.7 | 0.025 |
+| planned ground time | 1 | 0.29 | 8.0 | 0.040 |
+| airline and route | 4 | 0.26 | 3.2 | 0.037 |
+| traffic | 4 | 0.22 | 7.9 | 0.019 |
+| date and time | 5 | 0.14 | 3.1 | 0.008 |
+| weather and radar at the origin | 28 | 0.14 | 1.2 | 0.006 |
+| weather and radar at the destination | 30 | 0.10 | 0.5 | 0.004 |
+
+- **One difference between the two measures:** the delays already known at the origin move the
+  predictions as much as the planned ground time, but shuffling them costs less (0.025 against
+  0.040). A contribution says how far a group moves the predictions; a permutation says how much
+  worse the model ranks the flights without one input. The added-up drops can be too low for a
+  group whose inputs repeat each other, such as the delay of the previous leg and the largest delay of
+  the chain.
+- **The average hides the storms.** With a thunderstorm reported or forecast at the origin (149 of
+  the 33,337 flights), weather and radar at the origin add 1.08 on average, which almost triples
+  the odds. Validation is winter: section 19 measures the weather in summer.
+
+**Do these reasons hold for the production average?** They explain only one of its two halves, so
+the two were compared on the 333,366 validation flights, with their saved predictions:
+
+- the correlation of the two chances is 0.965;
+- they are more than 0.2 apart on 1.7 % of the flights and on 6.9 % of the alerts of the average.
+  The answer of the API then carries a warning;
+- at the alert threshold of the average (0.295), XGBoost alone also gives 95.7 % of its alerts.
+
+**Limits**
+
+- A reason is what moved the model, not a proven cause of a delay.
+- Inputs that go together share their contributions: the number of departures of the last 2 hours,
+  in "traffic", mostly follows the hour of the day. A group is easier to trust than a single fact.
+- A missing source moves the model too, and it can stand for something else: 94 % of the
+  validation flights without a radar image of the destination go to 13 airports outside the radar
+  composite (Honolulu, San Juan, Anchorage and others). The answer says "missing", never "no
+  storm".
 
 ---
 

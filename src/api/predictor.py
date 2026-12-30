@@ -1,8 +1,9 @@
 """The production model, loaded once from the bundle: the average of XGBoost and the fusion.
 
 One request goes through: silver_tables (what was known at T_pred) -> model_inputs (the training
-code) -> the two models -> the average -> the answer. Everything runs on the CPU, one prediction at
-a time: PyTorch, XGBoost and DuckDB already use several cores for one flight.
+code) -> the two models -> the average -> the reasons of XGBoost -> the answer. Everything runs on
+the CPU, one prediction at a time: PyTorch, XGBoost and DuckDB already use several cores for one
+flight.
 """
 from __future__ import annotations
 
@@ -18,8 +19,9 @@ from sentence_transformers import SentenceTransformer
 
 from src.api import bundle
 from src.api.features import ModelInputs, model_inputs
-from src.api.schemas import Prediction, PredictionRequest
+from src.api.schemas import Explanation, Prediction, PredictionRequest
 from src.api.tables import Reference, SilverTables, silver_tables
+from src.explain import reasons
 from src.models import boosting, data, demo_data, embed, fusion, neural, rotation
 from src.models.tabular import TabularPrep
 from src.transform.silver_io import connect
@@ -62,10 +64,20 @@ class XGBoostModels:
         self.models = {task: xgb.Booster(model_file=str(folder / f"{task}.ubj"))
                        for task in ("delay", "late15", "next_delay")}
 
+    def read(self, rows: pd.DataFrame) -> pd.DataFrame:
+        """The rows as the models read them: a text never seen in training becomes empty."""
+        return data.apply_categories(rows, self.inputs["categories"])
+
     def scores(self, rows: pd.DataFrame) -> np.ndarray:
-        rows = data.apply_categories(rows, self.inputs["categories"])
+        rows = self.read(rows)
         return np.array([boosting.predict(model, rows[self.inputs["features_per_model"][task]])[0]
                          for task, model in self.models.items()])
+
+    def reasons(self, rows: pd.DataFrame) -> tuple[float, list[dict]]:
+        """(base, reasons) of the chance of 15+ minutes late, in log-odds. `rows` = read(...)."""
+        table = reasons.contributions(self.models["late15"],
+                                      rows[self.inputs["features_per_model"]["late15"]])
+        return table[reasons.BASE].iloc[0], reasons.strongest_first(rows.iloc[0], table)
 
 
 def fusion_net(settings: dict, tabular: TabularPrep, sequence: rotation.SequencePrep
@@ -128,7 +140,10 @@ class FusionModel:
 
 def missing_sources(row: pd.Series, request: PredictionRequest, unseen: dict) -> list[str]:
     """What the models did not have for this flight."""
-    out = [] if request.earlier_flights else ["earlier flights of the aircraft: none given"]
+    out = []
+    if row["x_prev_status"] == "no previous leg":      # none was given, or none could be used
+        out.append("earlier flights of the aircraft: " + (
+            "none of those given could be used" if request.earlier_flights else "none given"))
     for letter, side in SIDES.items():
         if not row[f"x_{letter}_metar_ok"]:
             out.append(f"{side} METAR: no readable report of the last 24 hours")
@@ -173,7 +188,7 @@ class Predictor:
 
     def scores(self, inputs: ModelInputs) -> dict[str, np.ndarray]:
         """{model: minutes, chance of 15+ minutes late, next flight's minutes}."""
-        rows = inputs.table()
+        rows = inputs.table
         out = {"xgboost": self.xgboost.scores(rows), "fusion": self.fusion.scores(rows, inputs)}
         out["average"] = sum(weight * out[name] for name, weight in self.card["weights"].items())
         return out
@@ -181,7 +196,11 @@ class Predictor:
     def predict(self, request: PredictionRequest) -> Prediction:
         with self.lock:                          # one DuckDB connection, one set of models
             tables, inputs = self.prepare(request)
-            minutes, chance, next_minutes = self.scores(inputs)["average"]
+            scores = self.scores(inputs)
+            read = self.xgboost.read(inputs.table)
+            base, why = self.xgboost.reasons(read)
+        minutes, chance, next_minutes = scores["average"]
+        chance_xgboost, chance_fusion = scores["xgboost"][1], scores["fusion"][1]
         row = inputs.row.iloc[0]
         limits = self.card["thresholds"]
         colour = demo_data.risk_colour(chance, {"cheapest_cost": limits["watch"],
@@ -194,5 +213,10 @@ class Predictor:
             risk=demo_data.RISK_WORD[colour], next_flight_delay_min=one_decimal(next_minutes),
             missing=missing_sources(row, request, unseen),
             ignored=tables.ignored + reports_passed_over(row),
-            facts=dict(demo_data.known_inputs(row))
+            explanation=Explanation(
+                chance_xgboost=round(chance_xgboost, 4), chance_fusion=round(chance_fusion, 4),
+                warning=reasons.disagreement(chance_xgboost, chance_fusion),
+                base_log_odds=round(base, 3), reasons=why),
+            # from the row the reasons use, so that a fact has one value in the whole answer
+            facts=dict(demo_data.known_inputs(read.iloc[0]))
             | {SLOT_NAMES[slot]: text for slot, text in inputs.texts.items()})

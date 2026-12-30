@@ -218,7 +218,11 @@ def previous_leg_text(row) -> str:
     if status == "in the air":
         return f"in the air, left {dep:+.0f} min vs schedule" if dep is not None else status
     if status == "arrived":
-        return f"arrived, {arr:+.0f} min vs schedule" if arr is not None else status
+        # both delays: the models read both, and one can hide the other (left early, landed late)
+        if arr is None:
+            return f"arrived, left {dep:+.0f} min vs schedule" if dep is not None else status
+        left = "" if dep is None else f" (left {dep:+.0f} min)"
+        return f"arrived, {arr:+.0f} min vs schedule{left}"
     if status == "late, still on the ground":
         return (f"still on the ground, at least {known:.0f} min late" if known is not None
                 else status)

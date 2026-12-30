@@ -7,7 +7,7 @@
     GET  /model             the model: training period, thresholds, test results, limits
     GET  /examples          the names of the ready-made requests
     GET  /examples/{name}   one of them, to send to /predict
-    POST /predict           one flight -> delay, chance of 15+ min, risk, next flight, why
+    POST /predict           one flight -> delay, chance of 15+ min, risk, next flight, reasons
 
 A request that cannot be used gets a 422 answer saying which fact is wrong. The service reads the
 bundle only and never calls the internet.
@@ -37,7 +37,7 @@ async def lifespan(app: FastAPI):
     yield
 
 
-app = FastAPI(title="AeroGuard: flight delay prediction", version="1.0.0", lifespan=lifespan,
+app = FastAPI(title="AeroGuard: flight delay prediction", version="1.1.0", lifespan=lifespan,
               description="Departure delay of a US domestic flight and of its aircraft's next "
                           "flight, predicted 2 hours before departure.")
 

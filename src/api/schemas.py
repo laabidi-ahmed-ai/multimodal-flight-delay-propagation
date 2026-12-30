@@ -180,6 +180,38 @@ class PredictionRequest(Facts):
 
 # ---- the answer ----------------------------------------------------------------------------------
 
+class Reason(BaseModel):
+    """One group of facts and what it did to the chance of 15+ minutes late."""
+    group: str = Field(description="What it is about, e.g. the aircraft's previous flights")
+    effect: Literal["raises", "lowers"] = Field(
+        description="On the chance, compared with the average training flight")
+    contribution: float = Field(
+        description="Its part of the log-odds, the scale on which XGBoost adds up its trees: 0 = "
+                    "no effect, +0.7 doubles the odds of 15+ min late, -0.7 halves them")
+    facts: dict[str, str] = Field(
+        description="The strongest facts that push the same way as the group, 3 at most. Those "
+                    "that pull the other way are not listed. 'missing' = the source was not there: "
+                    "the model reacted to its absence")
+
+
+class Explanation(BaseModel):
+    """Why the chance of 15+ minutes late is high or low.
+
+    The reasons explain XGBoost, half of the production average. The fusion, the other half, is not
+    explained. A reason is what moved the model, not a proven cause of a delay.
+    """
+    chance_xgboost: float = Field(description="The chance given by XGBoost alone: the reasons "
+                                              "explain this one")
+    chance_fusion: float = Field(description="The chance given by the fusion alone")
+    warning: str | None = Field(
+        description="Given when the two chances are more than 0.2 apart, otherwise null: the "
+                    "reasons then tell only one side")
+    base_log_odds: float = Field(
+        description="Where every flight starts: the average training flight. Added to all the "
+                    "contributions, it gives chance_xgboost = 1 / (1 + exp(-sum)), up to rounding")
+    reasons: list[Reason] = Field(description="Strongest first")
+
+
 class Prediction(BaseModel):
     flight: str
     departure_utc: dt.datetime
@@ -192,4 +224,5 @@ class Prediction(BaseModel):
                     "destination again within 4 hours")
     missing: list[str] = Field(description="What the models did not have for this flight")
     ignored: list[str] = Field(description="What was sent but not used, and why")
+    explanation: Explanation
     facts: dict[str, str] = Field(description="The main facts the prediction is based on")

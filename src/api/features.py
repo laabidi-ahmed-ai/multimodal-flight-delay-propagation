@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import cached_property
 
 import numpy as np
 import pandas as pd
@@ -30,9 +31,10 @@ class ModelInputs:
     texts: dict[str, str]             # slot -> decoded sentence (a slot without source is absent)
     images: dict[str, np.ndarray]     # slot -> (3, 128, 128) radar frames (same)
 
+    @cached_property
     def table(self) -> pd.DataFrame:
         """The Gold row through the reader of the training rows: numbers in float32, texts as
-        categories."""
+        categories. Read by the scores, then by the reasons: converted once."""
         return data._to_pandas(pa.Table.from_pandas(self.row, preserve_index=False))
 
 

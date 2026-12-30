@@ -3,7 +3,7 @@
 Hand-made requests and a tiny fake bundle (a few trees and neurons, stand-ins for MiniLM and
 ResNet18), so the CI runs them without data and without download. The tests marked data use the
 real bundle: the 79 inputs computed by the service must equal Gold, the predictions the saved
-validation ones.
+validation ones, and the reasons of the examples must be the right ones.
 """
 import base64
 import copy
@@ -29,6 +29,7 @@ from src.api import bundle, check_examples, examples, main, predictor, tables
 from src.api.features import model_inputs
 from src.api.schemas import PredictionRequest
 from src.api.tables import Reference, silver_tables
+from src.explain import reasons
 from src.ingest.utils import load_config
 from src.models import boosting, data, embed, fusion, production, rotation
 from src.models.tabular import TabularPrep
@@ -144,7 +145,7 @@ def write_fake_models(folder: Path) -> None:
     """Models of the real kinds, fitted on 60 noisy copies of the hand-made flight."""
     rng, features = np.random.default_rng(0), list(data.FEATURES)
     inputs = base_inputs()
-    rows = pd.concat([inputs.table()] * 60, ignore_index=True)
+    rows = pd.concat([inputs.table] * 60, ignore_index=True)
     numbers = [c for c in features if c not in data.CATEGORICAL]
     rows[numbers] += rng.normal(size=(60, len(numbers))).astype("float32")
     (folder / "xgboost").mkdir()
@@ -228,14 +229,68 @@ def test_the_other_endpoints(client):
 
 
 def test_the_risk_follows_the_thresholds(client, monkeypatch):
+    """The three models have other numbers here: those of the average must be served."""
     service = main.app.state.predictor
     ready = service.prepare(PredictionRequest.model_validate(base_request()))
     monkeypatch.setattr(service, "prepare", lambda request: ready)
     for chance, risk in ((0.149, "low"), (0.15, "watch"), (0.299, "watch"), (0.30, "alert")):
         monkeypatch.setattr(service, "scores", lambda inputs, chance=chance: {
+            "xgboost": np.array([50.0, 0.99, 60.0]), "fusion": np.array([-9.0, 0.01, -8.0]),
             "average": np.array([4.0, chance, 2.0])})
         answer = client.post("/predict", json=base_request()).json()
         assert (answer["chance_late_15_min"], answer["risk"]) == (chance, risk)
+        assert (answer["expected_delay_min"], answer["next_flight_delay_min"]) == (4.0, 2.0)
+
+
+def assert_explains_xgboost(explained: dict) -> None:
+    """The base and the contributions give the chance of XGBoost, up to their rounding."""
+    total = explained["base_log_odds"] + sum(r["contribution"] for r in explained["reasons"])
+    assert 1 / (1 + np.exp(-total)) == pytest.approx(explained["chance_xgboost"], abs=0.002)
+    assert explained["reasons"] and all(reason["facts"] for reason in explained["reasons"])
+    assert all((reason["effect"] == "raises") == (reason["contribution"] > 0)
+               for reason in explained["reasons"])
+
+
+def test_the_answer_gives_the_reasons_of_xgboost(client):
+    service = main.app.state.predictor
+    explained = client.post("/predict", json=base_request()).json()["explanation"]
+    assert_explains_xgboost(explained)
+    scores = service.scores(base_inputs())
+    assert explained["chance_xgboost"] == pytest.approx(scores["xgboost"][1], abs=1e-4)
+    assert explained["chance_fusion"] == pytest.approx(scores["fusion"][1], abs=1e-4)
+
+
+def facts_given_twice(answer: dict) -> dict[str, tuple[str, str]]:
+    """{label: (value in the reasons, value in the facts block)} of the facts in both."""
+    return {label: (value, answer["facts"][label])
+            for reason in answer["explanation"]["reasons"]
+            for label, value in reason["facts"].items() if label in answer["facts"]}
+
+
+def test_a_fact_has_one_value_in_the_whole_answer(client, monkeypatch):
+    """1 late departure of 40 is 2.5 %: read from two number types, it was 2 % and 3 %."""
+    # every input raises the chance, so every fact is given as a reason
+    monkeypatch.setattr(reasons, "contributions", lambda _model, rows: pd.DataFrame(
+        [dict.fromkeys(rows.columns, 1.0) | {reasons.BASE: 0.0}]))
+    monkeypatch.setattr(reasons, "MAX_FACTS", 100)
+    monkeypatch.setattr(reasons, "MIN_FACT_WEIGHT", 0)
+    request = base_request()
+    request["airport_state"] |= {"origin_departures_last_2h": 40, "origin_late_last_2h": 1}
+    twice = facts_given_twice(client.post("/predict", json=request).json())
+    assert len(twice) == 12                                     # all the facts the demo shows
+    assert all(reason == block for reason, block in twice.values())
+    assert "of 40 departures" in twice["origin: departures already known 15+ min late"][0]
+
+
+def test_the_answer_warns_when_the_two_models_are_far_apart(client, monkeypatch):
+    service = main.app.state.predictor
+    for chance, warned in ((0.45, False), (0.60, True)):
+        monkeypatch.setattr(service, "scores", lambda inputs, chance=chance: {
+            "xgboost": np.array([4.0, 0.30, 2.0]), "fusion": np.array([4.0, chance, 2.0]),
+            "average": np.array([4.0, (0.30 + chance) / 2, 2.0])})
+        explained = client.post("/predict", json=base_request()).json()["explanation"]
+        assert (explained["chance_xgboost"], explained["chance_fusion"]) == (0.30, chance)
+        assert (explained["warning"] is not None) == warned
 
 
 def test_every_source_reaches_the_network(client):
@@ -249,7 +304,7 @@ def test_every_source_reaches_the_network(client):
     cases = [inputs, replace(inputs, legs=inputs.legs[:0]),
              *[replace(inputs, texts=without(inputs.texts, slot)) for slot in inputs.texts],
              *[replace(inputs, images=without(inputs.images, slot)) for slot in inputs.images]]
-    assert len({tuple(network.scores(inputs.table(), case)) for case in cases}) == 8
+    assert len({tuple(network.scores(inputs.table, case)) for case in cases}) == 8
 
 
 # ---- requests that cannot be used ----------------------------------------------------------------
@@ -443,13 +498,22 @@ def test_without_earlier_flights(client):
     assert answer["missing"] == ["earlier flights of the aircraft: none given"]
 
 
+def test_earlier_flights_that_are_all_left_out_are_missing_too(client):
+    """The flight sent leaves after this one: the models have no earlier flight."""
+    request = changed("earlier_flights", [leg("MIA", "ATL", "18:00", 110)])
+    answer = client.post("/predict", json=request).json()
+    assert answer["missing"] == [
+        "earlier flights of the aircraft: none of those given could be used"]
+    assert len(answer["ignored"]) == 1 and "scheduled after this flight" in answer["ignored"][0]
+
+
 # ---- missing sources and details of the weather --------------------------------------------------
 
 def test_missing_weather_is_what_gold_writes_for_a_missing_source(client):
     request = base_request()
     del request["origin_weather"], request["destination_weather"]
     _, inputs = prepare(request)
-    row = inputs.table().iloc[0]
+    row = inputs.table.iloc[0]
     columns = [c for c in data.FEATURES if fusion.block_of(c)]
     assert len(columns) == 60
     for column in columns:
@@ -610,6 +674,7 @@ def test_the_examples_are_validation_flights():
 
 def test_every_example_has_a_known_answer():
     assert check_examples.KNOWN.keys() == examples.EXAMPLES.keys()
+    assert check_examples.FIRST_REASON.keys() == examples.EXAMPLES.keys()
     assert all(known.keys() == check_examples.TOLERANCE.keys()
                for known in check_examples.KNOWN.values())
 
@@ -619,15 +684,21 @@ def test_the_check_of_a_running_api_finds_an_answer_too_far(client, monkeypatch)
         path = url.removeprefix(check_examples.ADDRESS)
         return (client.get(path) if body is None else client.post(path, json=body)).json()
 
-    def check(known: dict) -> None:
+    def check(known: dict, first: tuple | None = None) -> None:
         monkeypatch.setattr(check_examples, "KNOWN", {"storm": known})
+        monkeypatch.setattr(check_examples, "FIRST_REASON", {"storm": first or right})
         check_examples.main()
 
     monkeypatch.setattr(check_examples, "ask", ask)
     monkeypatch.setattr("sys.argv", ["check_examples"])
     answer = client.post("/predict", json=base_request()).json()
     known = {field: answer[field] for field in check_examples.TOLERANCE}
+    right = check_examples.first_reason(answer)
+    other = "lowers" if right[1] == "raises" else "raises"
     check(known)
+    for first in (("traffic jams", right[1]), (right[0], other)):
+        with pytest.raises(SystemExit, match="storm: the first reason is"):
+            check(known, first)
     for field, tolerance in check_examples.TOLERANCE.items():
         check({**known, field: known[field] + tolerance})                      # at the limit
         with pytest.raises(SystemExit, match=f"storm: {field} is"):
@@ -691,6 +762,40 @@ def test_validation_flights_match_gold_and_the_saved_predictions(real, group):
         assert chance == pytest.approx(want["pred_late15"], abs=NEAR_CHANCE), key
         if pd.notna(want["pred_next_delay"]):
             assert next_minutes == pytest.approx(want["pred_next_delay"], abs=NEAR_NEXT), key
+
+
+@pytest.mark.data
+def test_the_reasons_of_the_examples(real):
+    answers = {name: real[1].predict(PredictionRequest.model_validate(bundle.read_json(
+        REAL_BUNDLE / "examples" / f"{name}.json")["request"])).model_dump()["explanation"]
+        for name in examples.EXAMPLES}
+    for explained in answers.values():
+        assert_explains_xgboost(explained)
+        assert explained["warning"] is None
+    first = answers["alert"]["reasons"][0]
+    assert (first["group"], first["effect"]) == ("the aircraft's previous flights", "raises")
+    assert first["facts"]["previous leg of the aircraft"] == (
+        "still on the ground, at least 120 min late")
+    for name, explained in answers.items():
+        assert check_examples.first_reason({"explanation": explained}) == (
+            check_examples.FIRST_REASON[name])
+    # Atlanta has a TAF but no radar image, Valparaiso neither: said, never read as clear sky
+    given = {label: value for reason in answers["no_radar_no_taf"]["reasons"]
+             for label, value in reason["facts"].items()
+             if label.startswith(("origin radar", "destination radar", "destination TAF"))}
+    assert given == dict.fromkeys(("origin radar", "destination radar", "destination TAF"),
+                                  "missing")
+
+
+@pytest.mark.data
+def test_a_validation_flight_has_one_value_per_fact(real):
+    """Flights whose share of late departures ends in half a percent: rounded twice, it differed."""
+    history, service, gold, _saved = real
+    share = 100 * gold["x_net_late_share"]
+    half = gold.index[np.isclose(share % 1, 0.5, atol=1e-6)].to_series()
+    for key in half.sample(6, random_state=2026):
+        twice = facts_given_twice(service.predict(history.request(key)).model_dump())
+        assert twice and all(reason == block for reason, block in twice.values()), key
 
 
 @pytest.mark.data
