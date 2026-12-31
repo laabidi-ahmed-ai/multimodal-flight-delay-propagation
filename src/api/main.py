@@ -7,16 +7,18 @@
     GET  /model             the model: training period, thresholds, test results, limits
     GET  /examples          the names of the ready-made requests
     GET  /examples/{name}   one of them, to send to /predict
-    POST /predict           one flight -> delay, chance of 15+ min, risk, next flight, reasons
+    POST /predict           one flight -> delay, chance of 15+ min, risk, next flight, reasons, text
+    POST /predict?llm=true  the same, the reasons of the text worded by an LLM (src/explain/llm.py)
 
 A request that cannot be used gets a 422 answer saying which fact is wrong. The service reads the
-bundle only and never calls the internet.
+bundle only. It calls the internet for llm=true and for nothing else.
 """
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
+from typing import Annotated
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
@@ -37,7 +39,7 @@ async def lifespan(app: FastAPI):
     yield
 
 
-app = FastAPI(title="AeroGuard: flight delay prediction", version="1.1.0", lifespan=lifespan,
+app = FastAPI(title="AeroGuard: flight delay prediction", version="1.2.0", lifespan=lifespan,
               description="Departure delay of a US domestic flight and of its aircraft's next "
                           "flight, predicted 2 hours before departure.")
 
@@ -79,5 +81,9 @@ def example(name: str, request: Request) -> PredictionRequest:
 
 
 @app.post("/predict")
-def predict(facts: PredictionRequest, request: Request) -> Prediction:
-    return request.app.state.predictor.predict(facts)
+def predict(facts: PredictionRequest, request: Request, llm: Annotated[bool, Query(
+        description="Let an LLM word the reasons of the text: the service sends them to Groq, "
+                    "without the flight number and the predicted numbers, and needs a key "
+                    "(GROQ_API_KEY). The numbers do not change.")] = False
+        ) -> Prediction:
+    return request.app.state.predictor.predict(facts, use_llm=llm)

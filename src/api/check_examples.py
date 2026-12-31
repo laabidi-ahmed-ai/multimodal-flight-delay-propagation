@@ -4,8 +4,8 @@
     docker exec NAME python -m src.api.check_examples      (inside its container, as the CI does)
 
 The requests come from the API itself (GET /examples/{name}). An answer too far from the known one,
-or with another first reason, is printed and the exit code is 1. Only the standard library is used:
-the check shares no code with the service.
+with another first reason or without its text is printed and the exit code is 1. Only the standard
+library is used: the check shares no code with the service.
 """
 from __future__ import annotations
 
@@ -66,6 +66,10 @@ def main() -> None:
         problems += [f"{name}: {problem}" for problem in differences(answer, known)]
         if first != FIRST_REASON[name]:
             problems.append(f"{name}: the first reason is {first}, expected {FIRST_REASON[name]}")
+        text, writer = (answer["explanation"].get(key) for key in ("text", "written_by"))
+        print(f"  {text}")
+        if not text or writer != "template":          # nothing here asks for the LLM
+            problems.append(f"{name}: the text is {text!r}, written by {writer!r}")
     if problems:
         raise SystemExit("\n".join(["Not the known answers:", *problems]))
     print(f"The {len(KNOWN)} answers are the known ones.")

@@ -62,7 +62,8 @@ jobs:
       - name: Print its size
         run: docker image ls aeroguard-api
 
-      # Without a network, everything the service needs must be in the image.
+      # Without a network, everything the service needs must be in the image. The LLM is not asked
+      # here: the texts come from the template, and no key is needed.
       - name: Start it without any network
         run: docker run --detach --name aeroguard --network none aeroguard-api
 

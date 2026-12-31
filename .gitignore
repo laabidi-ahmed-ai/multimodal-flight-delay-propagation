@@ -228,4 +228,5 @@ mlruns/
 
 # Secrets
 .env
-
+.env.*
+!.env.example

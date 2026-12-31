@@ -1,9 +1,10 @@
 """The production model, loaded once from the bundle: the average of XGBoost and the fusion.
 
 One request goes through: silver_tables (what was known at T_pred) -> model_inputs (the training
-code) -> the two models -> the average -> the reasons of XGBoost -> the answer. Everything runs on
-the CPU, one prediction at a time: PyTorch, XGBoost and DuckDB already use several cores for one
-flight.
+code) -> the two models -> the average -> the reasons of XGBoost -> the text -> the answer.
+Everything runs on the CPU, one prediction at a time: PyTorch, XGBoost and DuckDB already use
+several cores for one flight. Only the sentences of the reasons can come from outside, when the
+caller asks for the LLM.
 """
 from __future__ import annotations
 
@@ -21,7 +22,7 @@ from src.api import bundle
 from src.api.features import ModelInputs, model_inputs
 from src.api.schemas import Explanation, Prediction, PredictionRequest
 from src.api.tables import Reference, SilverTables, silver_tables
-from src.explain import reasons
+from src.explain import briefing, llm, reasons
 from src.models import boosting, data, demo_data, embed, fusion, neural, rotation
 from src.models.tabular import TabularPrep
 from src.transform.silver_io import connect
@@ -193,29 +194,41 @@ class Predictor:
         out["average"] = sum(weight * out[name] for name, weight in self.card["weights"].items())
         return out
 
-    def predict(self, request: PredictionRequest) -> Prediction:
+    def predict(self, request: PredictionRequest, use_llm: bool = False) -> Prediction:
         with self.lock:                          # one DuckDB connection, one set of models
             tables, inputs = self.prepare(request)
             scores = self.scores(inputs)
             read = self.xgboost.read(inputs.table)
             base, why = self.xgboost.reasons(read)
         minutes, chance, next_minutes = scores["average"]
-        chance_xgboost, chance_fusion = scores["xgboost"][1], scores["fusion"][1]
-        row = inputs.row.iloc[0]
+        row, key = inputs.row.iloc[0], inputs.row["id_flight_key"].iloc[0]
         limits = self.card["thresholds"]
         colour = demo_data.risk_colour(chance, {"cheapest_cost": limits["watch"],
                                                 "best_f1": limits["alert"]})
         unseen = data.unseen_levels(inputs.row, self.xgboost.inputs["categories"])
+        risk = demo_data.RISK_WORD[colour]
+        # the text is made from the rounded numbers of the answer: one value for one thing
+        delay, next_delay = one_decimal(minutes), one_decimal(next_minutes)
+        chance, chance_xgboost, chance_fusion = (briefing.shown_chance(p) for p in (
+            chance, scores["xgboost"][1], scores["fusion"][1]))
+        warning = reasons.disagreement(chance_xgboost, chance_fusion)
+        sheet = briefing.fact_sheet(key, why)
+        # after the lock: while the LLM answers, the other predictions go on
+        sentences, writer, note = (llm.write(sheet, risk) if use_llm
+                                   else (briefing.template(sheet, risk), llm.OUR_TEXT, None))
+        written = [briefing.first_sentence(key, chance, risk, delay), *sentences.values(),
+                   briefing.last_sentence(key, next_delay)]
+        if warning:
+            written.append(briefing.DISAGREE)
         return Prediction(
-            flight=demo_data.flight_label(row["id_flight_key"]),
+            flight=demo_data.flight_label(key),
             departure_utc=row["id_sched_dep_utc"], t_pred_utc=tables.t_pred,
-            expected_delay_min=one_decimal(minutes), chance_late_15_min=round(chance, 4),
-            risk=demo_data.RISK_WORD[colour], next_flight_delay_min=one_decimal(next_minutes),
-            missing=missing_sources(row, request, unseen),
+            expected_delay_min=delay, chance_late_15_min=chance, risk=risk,
+            next_flight_delay_min=next_delay, missing=missing_sources(row, request, unseen),
             ignored=tables.ignored + reports_passed_over(row),
             explanation=Explanation(
-                chance_xgboost=round(chance_xgboost, 4), chance_fusion=round(chance_fusion, 4),
-                warning=reasons.disagreement(chance_xgboost, chance_fusion),
+                text=" ".join(written), written_by=writer, note=note,
+                chance_xgboost=chance_xgboost, chance_fusion=chance_fusion, warning=warning,
                 base_log_odds=round(base, 3), reasons=why),
             # from the row the reasons use, so that a fact has one value in the whole answer
             facts=dict(demo_data.known_inputs(read.iloc[0]))

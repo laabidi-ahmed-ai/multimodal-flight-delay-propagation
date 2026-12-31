@@ -5,7 +5,7 @@
 
 > The detailed plan of the project: objective, data, rules, phases and the decisions log (§23). The public-facing presentation is `README.md`. Section numbers are stable: §23 is always the decisions log. Numbers 15, 18 and 20 are missing on purpose: the code and the documents refer to sections by number, so the other sections kept theirs.
 >
-> **Status (December 2026):** phases 1 to 4 are done. Phase 5 has started: the replay demo, the API with its Docker image, the reasons of each prediction in its answer and the CI exist. The written explanations, the live mode, the map and the online version are planned, not built.
+> **Status (December 2026):** phases 1 to 4 are done. Phase 5 has started: the replay demo, the API with its Docker image, the reasons of each prediction and their written explanation in its answer, and the CI exist. The explanations in the demo, the live mode, the map and the online version are planned, not built.
 
 ---
 
@@ -22,7 +22,7 @@
 - [10. The plan, phase by phase](#10-the-plan-phase-by-phase)
 - [11. Data tricks checklist](#11-data-tricks-checklist)
 - [12. Evaluation protocol](#12-evaluation-protocol)
-- [13. LLM layer rules (planned)](#13-llm-layer-rules-planned)
+- [13. LLM layer rules](#13-llm-layer-rules)
 - [14. MLOps](#14-mlops)
 - [16. Risks and fallbacks](#16-risks-and-fallbacks)
 - [17. Priorities: Must / Should / Could](#17-priorities-must--should--could)
@@ -36,12 +36,12 @@
 ## 1. The objective
 
 ### In one sentence
-Predict whether a flight will be delayed, and whether that delay will spread to the same aircraft's next flight, by fusing flight records, weather text, radar images and the aircraft's rotation chain. A plain-language explanation for operations teams is planned.
+Predict whether a flight will be delayed, and whether that delay will spread to the same aircraft's next flight, by fusing flight records, weather text, radar images and the aircraft's rotation chain. The API explains each prediction in plain language.
 
 ### Summary
 | Axis | Objective | What it brings | Technologies |
 |---|---|---|---|
-| Operational Efficiency | Multimodal prediction of delays and their propagation | Anticipates a flight's delay and its domino effect on the aircraft's next flight by combining flight data, weather and radar images; a clear explanation for operations teams is planned | Multimodal deep learning (cross-attention fusion), CNN on radar images, GRU on aircraft rotations, sentence embeddings of METAR/TAF texts, XGBoost (baseline and half of the production average) |
+| Operational Efficiency | Multimodal prediction of delays and their propagation | Anticipates a flight's delay and its domino effect on the aircraft's next flight by combining flight data, weather and radar images, and explains each prediction in a short text | Multimodal deep learning (cross-attention fusion), CNN on radar images, GRU on aircraft rotations, sentence embeddings of METAR/TAF texts, XGBoost (baseline and half of the production average) |
 
 ### Why delays spread (the core idea)
 One aircraft flies several legs per day:
@@ -73,7 +73,7 @@ The replay demo (`app/streamlit_app.py`) works this way today:
 2. See the list of flights, coloured by the chance of a delay of 15+ min: green (low), orange (watch), red (alert).
 3. Select a flight to see its predicted delay and the predicted delay of the aircraft's next flight, next to what really happened.
 
-The API also gives the reasons of a prediction (step 5.1). A written explanation is planned.
+The API also gives the reasons of a prediction (step 5.1) and a short text made from them (step 5.2). The demo does not show them yet (step 5.4).
 
 ### Model input (for one flight)
 | Input | Example |
@@ -92,10 +92,12 @@ P(delay ≥ 15 min): 0.80
 Propagation:
   → Next leg JFK → BOS: ~25 min
 
-Explanation (planned):
-  "The aircraft is already running late from Miami and a thunderstorm
-   is forecast over Atlanta at departure time. The next flight to Boston
-   is also likely to be delayed."
+Explanation (in the answer of the API):
+  "DL 1234 from ATL to JFK has an 80 % chance of leaving 15 or more minutes
+   late, with a typical delay of 40 min. The main reason is its aircraft: it
+   is in the air on its previous flight, which left 30 min late. The weather
+   at ATL also raises the chance, with a thunderstorm forecast at departure
+   time. The aircraft's next flight is expected to leave about 25 min late."
 ```
 
 ### Prediction targets
@@ -303,12 +305,11 @@ Rule: **every tool must solve a real problem in this project.**
 ### Used
 - **Data:** Python 3.12 or later, pandas, **DuckDB** (SQL), Parquet, **pandera** (data checks), `airportsdata`, `python-metar`, `holidays`, Pillow / NumPy (radar crops)
 - **Models:** XGBoost, scikit-learn (metrics), PyTorch, torchvision (ResNet18), sentence-transformers (text embeddings), **MLflow** (experiment tracking, local files)
-- **Explanations:** SHAP values, computed by XGBoost itself (`src/explain/`): no other package
+- **Explanations:** SHAP values, computed by XGBoost itself (`src/explain/`): no other package. The text is written by our code. On request, an LLM (`openai/gpt-oss-120b`, through the free tier of the **Groq** API, called with `requests`) words its reasons, and our code checks them
 - **API:** FastAPI, run by uvicorn (one flight, `src/api/`), in a **Docker** image
 - **Demo and code quality:** Streamlit (replay demo), pytest, ruff, **GitHub Actions** (CI), Mermaid (diagram in the README)
 
 ### Planned
-- **Written explanations:** an LLM API with a free tier or a small open-source model (Hugging Face), with checked numbers
 - **Online demo:** Hugging Face Spaces, with a pydeck map of an aircraft's chain of flights
 - **Optional:** a Databricks test, a few Gold SQL steps for one month (July 2025) run in Spark SQL and compared with the local tables
 
@@ -339,6 +340,8 @@ multimodal-flight-delay-propagation/
 ├── Dockerfile                 # the API in a container: CPU packages, src/, sql/, and the models of the
 │                              #   GitHub Release models-v1, checked with their SHA-256
 ├── .dockerignore              # excludes everything, then allows only what the Dockerfile copies
+├── .env.example               # GROQ_API_KEY and GROQ_MODEL, empty: copied to .env (never in git) to
+│                              #   use the LLM
 ├── config.yaml                # data_dir, airports, date ranges, T_pred offset
 │
 │   DATA LIVES OUTSIDE THE REPO, at config.data_dir (e.g. C:\data\flight-delay\):
@@ -429,6 +432,11 @@ multimodal-flight-delay-propagation/
 │   │                          #   before the first test row was read), phase4_test_window.json
 │   │                          #   (rows, unseen levels), phase4_test_flights.parquet (storm day,
 │   │                          #   radar gap of every test flight)
+│   ├── results/phase5_texts/  # python -m src.explain.text_quality --llm: every answer of Groq
+│   │                          #   (llm_reasons_tuning.jsonl, llm_reasons_final.jsonl) and each text
+│   │                          #   next to its fact sheet, to be read (.md); 3 older files of the
+│   │                          #   first version (llm_tuning, llm_landed, llm_final): 86 flights
+│   │                          #   that must not be asked again
 │   ├── serving/               # the bundle of the API, written by python -m src.api.bundle (about 200 MB;
 │   │                          #   the environment variable AEROGUARD_BUNDLE names another folder): the
 │   │                          #   3 XGBoost models, the fusion, ResNet18, MiniLM, the thresholds and
@@ -545,18 +553,21 @@ multimodal-flight-delay-propagation/
 │   │                          # Phase 5: demo_data.py (data of the replay demo, saved results only)
 │   ├── explain/               # reasons.py (the inputs of XGBoost in 8 groups, their contributions,
 │   │                          #   the facts in words; used by the API), global_view.py (CLI: the
-│   │                          #   groups over the validation flights, docs/results.md §21); planned:
-│   │                          #   the LLM briefing
+│   │                          #   groups over the validation flights, docs/results.md §21),
+│   │                          #   briefing.py (our sentences, the fact sheet of the reasons, the
+│   │                          #   check), llm.py (the call of the LLM: the only file of the API
+│   │                          #   that reaches the internet), text_quality.py (CLI: the measures of
+│   │                          #   the texts, docs/results.md §22)
 │   └── api/                   # one flight -> its prediction (FastAPI):
 │                              #   main.py (endpoints), schemas.py (the request and the answer),
 │                              #   tables.py (request -> tables shaped like Silver, with only what was
 │                              #   known at T_pred), features.py (-> model inputs, through the
 │                              #   functions that built Gold), predictor.py (the two frozen models,
-│                              #   their average, the reasons, the answer), bundle.py (CLI: builds and checks the
+│                              #   their average, the reasons, the text, the answer), bundle.py (CLI: builds and checks the
 │                              #   bundle), examples.py (CLI: requests written from real validation
 │                              #   flights), check_examples.py (CLI: compares the answers of a running
 │                              #   API to these requests, and their first reason, with the known
-│                              #   ones; used by the CI)
+│                              #   ones, and looks for their text; used by the CI)
 ├── app/                       # streamlit_app.py (replay demo)
 ├── tests/                     # pytest tests (see section 10); conftest.py skips the tests marked
 │                              #   data when the data folder is not on the machine
@@ -578,7 +589,7 @@ multimodal-flight-delay-propagation/
 4. **Fit preprocessing (scalers, encoders, vocabularies) on training data only.**
 5. **Every join reports its match rate.** No silent drops.
 6. **Every experiment is logged in MLflow** (params, metrics, data version).
-7. **The LLM explains; it never predicts.** Every number it writes must match the model output. (The LLM text is planned, not built.)
+7. **The LLM explains; it never predicts.** Every number it writes must match the model output. (Checked by code before its text is shown, section 13.)
 8. **Report results honestly**, including where the model fails.
 9. **Never commit raw data or secrets** (API keys) to git.
 
@@ -594,7 +605,7 @@ multimodal-flight-delay-propagation/
 | 2 | Pipeline and baseline | Done |
 | 3 | One deep model per modality | Done |
 | 4 | Fusion and analysis (heart of the project) | Done |
-| 5 | Explanations, LLM and demo | Started: the replay demo, the API with its Docker image, the reasons of each prediction and the CI exist |
+| 5 | Explanations, LLM and demo | Started: the replay demo, the API with its Docker image, the reasons and the text of each prediction, and the CI exist |
 | 6 | Finish and present | Planned |
 
 ---
@@ -945,12 +956,12 @@ group, the average − XGBoost MAE difference with a day-block interval in each 
 
 ### PHASE 5: Explanations, LLM and demo
 
-The replay demo, the API with its Docker image, the reasons of each prediction (5.1) and the CI are built. Order of what is left: the LLM briefing (5.2), then the reasons and the text in the replay demo (5.4). The online version and the video (phase 6) come later.
+The replay demo, the API with its Docker image, the reasons of each prediction (5.1), their written explanation (5.2) and the CI are built. What is left: the reasons and the text in the replay demo (5.4). The online version and the video (phase 6) come later.
 
 #### Step 5.1: SHAP
 - [x] Reasons of one flight, in the answer of the API (`src/explain/reasons.py`): the contributions of XGBoost to the chance of 15+ min late, added up in 8 groups of facts, strongest first
 - [x] They explain XGBoost only, half of the average: the answer gives the chances of the two models and warns when they are more than 0.2 apart
-- [x] The facts are the values XGBoost read. The decoded weather texts also hold the temperature and the kind of precipitation: context for step 5.2, never a reason
+- [x] The facts are the values XGBoost read. The decoded weather texts also hold the temperature and the kind of precipitation: never a reason
 - [x] Global view on validation: `python -m src.explain.global_view` (`docs/results.md` §21)
 
 **Tests** (`tests/test_reasons.py`, `tests/test_api.py`)
@@ -962,20 +973,35 @@ The replay demo, the API with its Docker image, the reasons of each prediction (
 - [x] `test_the_answer_warns_when_the_two_models_are_far_apart`
 - [x] `test_the_reasons_of_the_examples` (real data): the main reason of the example "alert" is the aircraft's previous flights
 
-#### Step 5.2: LLM briefing (see section 13)
-- [ ] Input: prediction, top reasons, decoded weather text
-- [ ] Output: 2–4 sentence briefing
-- [ ] Automatic check that every number in the text matches the model output
+#### Step 5.2: The written explanation (rules in section 13)
+- [x] Our code always writes the first sentence (the prediction) and the last one (the next flight)
+- [x] A fact sheet of the reasons in plain words (`src/explain/briefing.py`): a writer of their sentences receives nothing else. The decoded weather texts are not in it (section 23)
+- [x] Two writers for the reasons: a template in our code, always there, and an LLM on request (`src/explain/llm.py`, Groq)
+- [x] One check for both, by our code: a sentence with another number, a number moved to another flight, another direction or an invented word is refused, and the template replaces it
+- [x] The measures of the template and of the check on validation flights: `python -m src.explain.text_quality` (`docs/results.md` §22)
+- [ ] The measure of the LLM on 60 new flights: the same command with `--llm final`
 
-**Tests**
-- [ ] `test_llm_numbers_match`: numbers in the briefing equal the prediction (± rounding)
+**Tests** (`tests/test_briefing.py`, `tests/test_llm.py`)
+- [x] `test_a_good_and_a_bad_sentence`: one good and one bad sentence for each rule of the check
+- [x] `test_a_number_stays_with_its_flight`, `test_a_fact_cannot_be_given_to_the_aircraft`
+- [x] `test_the_direction_is_a_locked_word_in_the_right_form`, `test_a_link_with_the_reason_before_must_be_right`
+- [x] `test_a_strange_text_is_refused_at_once`: no text can keep the API busy
+- [x] `test_every_text_of_the_template_passes_the_check`
+- [x] `test_no_fact_is_lost_by_accident`: every fact of `reasons.py` has its plain words, or is left out on purpose
+- [x] `test_missing_data_is_not_called_the_weather`, `test_a_storm_at_both_airports_is_told_for_each`
+- [x] `test_the_hours_of_our_sentences_are_those_of_the_models`: the 2 and 4 hours are those of `config.yaml`
+- [x] `test_our_text_and_a_note_when_the_llm_cannot_be_used`: each way the LLM can fail; the key never comes out
+- [x] `test_a_netrc_file_does_not_replace_the_key`, `test_a_wrong_certificate_path_gives_our_text`
+- [x] `test_what_is_sent`: the instruction, two invented examples and the reasons, nothing else
+- [x] `test_the_guard_starts_before_the_shared_fixtures`: no test can reach the internet
+- [x] `test_the_final_numbers_come_from_new_flights`, `test_no_key_in_the_files_of_the_repository`
 
 #### Step 5.3: API (`src/api/main.py`)
-- [x] `POST /predict` → delay, chance of 15+ min, risk (low / watch / alert), delay of the aircraft's next flight, what was missing, what was ignored, the reasons (step 5.1), the main facts used; also `GET /health`, `/model`, `/examples`
+- [x] `POST /predict` → delay, chance of 15+ min, risk (low / watch / alert), delay of the aircraft's next flight, what was missing, what was ignored, the reasons (step 5.1) and their text (step 5.2), the main facts used; also `GET /health`, `/model`, `/examples`
 - [x] Input validation: a 422 answer that says which fact is wrong (sent before `T_pred`, origin that is not a hub, unknown airport, impossible date, time or delay, METAR of another airport or another time, the same flight twice, wrong image)
 - [x] A report or a forecast that cannot be read is passed over, and the answer says so
 - [x] One folder with everything the service reads, checked at every start: `python -m src.api.bundle`, then `python -m uvicorn src.api.main:app`
-- [ ] Written explanation in the answer (step 5.2)
+- [x] Written explanation in the answer (step 5.2): the text, who wrote the sentences of the reasons, and a note when the LLM was asked but not used. `POST /predict?llm=true` asks the LLM; without it the service does not call the internet
 
 **Tests** (`tests/test_api.py`)
 - [x] `test_api_predict`: returns 200 and the expected fields
@@ -989,6 +1015,10 @@ The replay demo, the API with its Docker image, the reasons of each prediction (
 - [x] `test_a_changed_or_missing_file_stops_the_start`, `test_a_file_added_to_the_bundle_stops_the_start`
 - [x] `test_validation_flights_match_gold_and_the_saved_predictions` (real data): 26 flights, every status of the previous flight and every missing source; the 79 inputs computed by the service
 - [x] `test_the_real_service_works_without_internet` (real data)
+- [x] `test_the_text_is_ours_and_nothing_is_sent_without_llm`, `test_the_llm_changes_the_words_and_nothing_else`
+- [x] `test_a_slow_llm_does_not_block_the_other_predictions`, `test_an_error_of_the_llm_part_never_breaks_a_prediction`
+- [x] `test_a_chance_is_never_certain`: no chance of 0 or 1 in the answer, no "100 %" in the text
+- [x] `test_the_texts_of_the_examples` (real data)
 
 #### Step 5.4: Streamlit demo (`app/streamlit_app.py`)
 - [x] **Replay mode:** pick a day of the test months → predicted vs. actual
@@ -1003,8 +1033,8 @@ The replay demo, the API with its Docker image, the reasons of each prediction (
 - [x] `.dockerignore` excludes everything, then allows only what the `Dockerfile` copies
 - [ ] The app in a container (with the online version, step 6.1)
 - [x] `.github/workflows/ci.yml` runs `ruff` + the tests that need no data, at every push to `main` and every pull request
-- [x] Second CI job, after the tests: it builds the image, prints its size, starts it without any network, waits until it is healthy, sends the three examples from inside the container and compares the answers, and the first reason of each, with the known ones (`python -m src.api.check_examples`). First build on 2026-12-29, on Intel/AMD: the three answers within the tolerances, 2.95 GB on disk (`CONTENT SIZE`: 718 MB)
-- [x] This job runs on two machines, `ubuntu-latest` (Intel/AMD) and `ubuntu-24.04-arm` (ARM), with the same steps, answers and tolerances: recent Macs build the ARM image, which installs other package files. One machine that fails does not stop the other
+- [x] Second CI job, after the tests: it builds the image, prints its size, starts it without any network, waits until it is healthy, sends the three examples from inside the container and compares the answers, and the first reason of each, with the known ones, and looks for their text (`python -m src.api.check_examples`). First build on 2026-12-29, on Intel/AMD: the three answers within the tolerances, 2.95 GB on disk (`CONTENT SIZE`: 718 MB)
+- [x] This job runs on two machines, `ubuntu-latest` (Intel/AMD) and `ubuntu-24.04-arm` (ARM), with the same steps, answers and tolerances: recent Macs build the ARM image, which installs other package files. One machine that fails does not stop the other. Both passed on 2026-12-30, with the same answers within the tolerances
 - [x] README badge: CI status
 
 **Tests** (`tests/test_api.py`)
@@ -1079,29 +1109,48 @@ The replay demo, the API with its Docker image, the reasons of each prediction (
 
 ---
 
-## 13. LLM layer rules (planned)
+## 13. LLM layer rules
 
-The LLM layer is not built yet; these are the rules it must follow.
+Built in step 5.2: `src/explain/briefing.py` (our sentences, the fact sheet, the check) and `src/explain/llm.py` (the call of the LLM).
 
-**Role:** turn the model's prediction into a short, clear explanation. **Never** let the LLM make the prediction.
+**Role:** put the reasons of a prediction into short, clear English. **Never** let the LLM make the prediction, or decide what is shown.
 
-**Input given to the LLM (structured only)**
+**Who writes what.** Our code always writes the first sentence (the prediction) and the last one (the next flight). In between, each reason gets one sentence. A template in our code writes it by default: it always works, without key and without internet. When the caller asks (`POST /predict?llm=true`), an LLM words the same facts. The same check, written in our code, reads both: the sentences of the LLM each time, before they are shown, and ours in the tests and the measures. No reason, no key, limit reached, no answer in time, sentence refused, any error: the answer gives our text and a note that says why. There is no second try.
+
+**What a writer receives: the reasons, nothing else.** No flight number and no predicted number. This is the fact sheet of the example "calm":
 ```json
 {
-  "flight": "DL1234 ATL-JFK",
-  "predicted_delay_min": 40,
-  "p_delay_15": 0.80,
-  "next_leg": {"route": "JFK-BOS", "predicted_delay_min": 25},
-  "top_reasons": ["inbound aircraft 30 min late", "thunderstorm forecast at departure", "evening peak traffic"],
-  "weather_text": "heavy thunderstorm, gusts 28 knots, ceiling 1,200 ft"
+  "reason 1": {"what": "its [aircraft]", "effect": "[lowers] the chance", "facts": [
+    "its [previous flight] has already [landed], [33 min early], after it [left 3 min early]"]},
+  "reason 2": {"link": "also", "what": "the [delays already known at ATL]", "effect": "[lower] the chance", "facts": [
+    "with [4 % of the 84 departures planned in the last 2 hours already 15 or more minutes late]"]}
 }
 ```
 
-**Rules**
-- Use only the given facts; no outside claims
-- 2–4 sentences, plain language
-- Every number must match the input (automatic test)
-- If confidence is low, say so
+**Our two sentences**
+- The first one starts with "Seen 2 hours before departure": a request can be sent later, when the flight has already left. The delay is a median, called "typical"; next to an alert, a small one is introduced by "even with"
+- The last one starts with "If its aircraft leaves LAX again within 4 hours": 37 % of the validation flights have no such next flight
+- A chance is never 0 % or 100 %: after rounding it stays between 0.0001 and 0.9999, in the answer too
+
+**Rules of the sheet**
+- The words in brackets are locked: they hold the name of the reason, its direction and the meaning of a fact (which flight, what happened, how much, early or late). A writer copies them and chooses the words around them
+- Our code chooses the form of the verb: always "raises" or "lowers" for reason 1 ("the main reason is ..., which raises"), then "raise" or "lower" after a plural name. It also gives the link with the reason before: "also" or "on the other hand"
+- Signed minutes are words: "33 min early", "54 min late", "on time"
+- The reasons are among the 3 strongest, each at least a fifth of the strongest. The text has 4 sentences at most, so two reasons fit next to the next flight: the strongest one, then the strongest of the other side when they go both ways. Two facts at most for each
+- A fact that a traveller would not understand is left out (age or kind of a report, station maintenance, dBZ). An invalid link to the previous flight is "no previous flight that connects to this one (after a night stop, for example)", told for one reason only. A storm at both airports is told for each
+- When the facts told are only missing sources, the reason is "the missing weather data for ORD", never "the weather at ORD"
+- No decoded weather text: it holds the temperature and the kind of precipitation, which XGBoost never read
+
+**Rules of a sentence, checked by our code**
+- One sentence for each reason, of 400 characters at most. It names the reason, and the first one says "main reason"
+- A fact is told with all its locked words, in their order, or not at all. Between two of them, only the words of this fact and a few links ("which", "that", "after it" ...) may stand. The word "flight" is not used more often than in the facts told. This refuses "..., and this flight left 45 min late" and "..., and so is this flight". "Aircraft" stands only in the name of the reason or where a fact has it
+- Outside the locked words there is no number, in digits or in letters
+- The direction is told with its locked word, no other verb. Only the first reason may leave it out, when it goes the way of the risk ("the main reason is ..." for an alert that it raises)
+- "Also" is refused for a reason that goes the other way than the one before, and "but", "however", "on the other hand" for one that goes the same way
+- Any other word must be one of the facts told, or in a short list of ordinary words. This refuses an invented cause, another airport, a negation or a promise ("will") without having to list them
+- When the two models disagree, our code adds a fixed sentence at the end
+
+**What the check cannot see:** clumsy English, or a wrong link made of ordinary words only ("because of this" between two reasons). The measures are in `docs/results.md` §22.
 
 **The text encoder of Phase 3 uses no LLM:** METAR/TAF are decoded into sentences by fixed rules, then embedded (MiniLM).
 
@@ -1112,7 +1161,7 @@ The LLM layer is not built yet; these are the rules it must follow.
 | Piece | Today | Planned, or possible extension |
 |---|---|---|
 | Tracking | MLflow for every run | Model registry with versions |
-| Tests | pytest for time, joins, leakage, models and the API; pandera schemas for Silver and Gold; the Docker image tried with the real models | Test of the app |
+| Tests | pytest for time, joins, leakage, models, the API and its texts; pandera schemas for Silver and Gold; the Docker image tried with the real models | Test of the app |
 | CI | GitHub Actions runs the linter and the tests that need no data, then builds and tries the Docker image of the API | Small training smoke test |
 | Packaging | Docker image of the API; its models come from a GitHub Release and are checked at the build and at each start | Image of the app; image published in a registry |
 | Deployment | The replay demo and the API run on the PC | Hugging Face Spaces (planned) |
@@ -1132,7 +1181,8 @@ The LLM layer is not built yet; these are the rules it must follow.
 | Radar adds nothing | Ablation shows ~0 gain | Report it honestly; focus on storm-day analysis and rotation |
 | Fusion worse than XGBoost | Phase 4 table | Analyse why; keep XGBoost as production model, fusion as research result |
 | GPU memory limits (6 GB) | Out-of-memory errors | Smaller crops (128 px), frozen encoders |
-| LLM hallucination | Numbers mismatch | Template-based fallback text |
+| LLM hallucination | A number, a word or a direction that is not in the fact sheet | Refused by our check: the text of the template is shown (built, section 13) |
+| The LLM is stopped or its free limits change | Note in the answer of the API | The template is the default; `GROQ_MODEL` names another model |
 | Time pressure | Behind schedule | Drop Could → Should items, never Must items |
 
 ---
@@ -1143,7 +1193,7 @@ The LLM layer is not built yet; these are the rules it must follow.
 - [x] Clean joined Gold dataset
 - [x] XGBoost baseline
 - [x] Multimodal fusion model + ablation table
-- [ ] LLM explanation
+- [x] LLM explanation (in the API; the demo comes next)
 - [x] Demo: replay
 - [ ] Demo: live
 - [x] README
@@ -1222,7 +1272,7 @@ The LLM layer is not built yet; these are the rules it must follow.
 - Aeolus shows random splits inflate AUC by ~0.057 on average vs. temporal splits: supports Golden rule 3.
 
 ### Our contribution
-> Aeolus (NeurIPS 2025) introduced tabular, flight-chain and graph modalities for delay prediction, using hourly weather numbers and chains built from flight numbers. This project adds two perceptual modalities — radar imagery (CNN) and METAR/TAF weather text (language-model embeddings) — builds rotations from real aircraft tail numbers, enforces a strict operational prediction moment (only observations and forecasts already published 2 hours before departure), and measures each modality's contribution through ablation. Explanations with checked numbers and an online version are planned.
+> Aeolus (NeurIPS 2025) introduced tabular, flight-chain and graph modalities for delay prediction, using hourly weather numbers and chains built from flight numbers. This project adds two perceptual modalities — radar imagery (CNN) and METAR/TAF weather text (language-model embeddings) — builds rotations from real aircraft tail numbers, enforces a strict operational prediction moment (only observations and forecasts already published 2 hours before departure), and measures each modality's contribution through ablation. Each prediction comes with its reasons and a text checked by code. An online version is planned.
 
 ---
 
@@ -1315,3 +1365,4 @@ The LLM layer is not built yet; these are the rules it must follow.
 | 2026-12 | **What the API refuses, and what it passes over.** Refused with a 422 that names the fact: a request sent before `T_pred` (the answer says from what time); a METAR whose text carries another station, or another day, hour and minute, than the request; the same earlier flight twice; a delay outside −1,440 to 10,080 min, a count above 1,000, a date or a time outside December 2023 to 2099. Passed over and listed in `ignored`, so that the one before is used: a TAF with a first or FM group without wind and visibility, or with a text that stops the parser (`1/00SM`), and a METAR that says `NIL`. Skipped and listed: an earlier flight in the repeated or missing hour of a clock change, as in Gold. The `=` that ends a bulletin is removed. The service also refuses to start when a file was added to the bundle | Each of these mistakes gave another prediction without a word, or a server error. Sent too early, a flight of the aircraft that is not due yet was read as late: 61 min and a chance of 0.92, against 3 min and 0.18 once it has left on time. With `+TSRA=`, the storm of a forecast was lost (147 min instead of 188). **The rules on the history before March 2026:** of 7,453,062 METARs, one is refused (a garbled text) and 3,370 have no station and time, which is accepted; of 5,644,817 first and FM groups, 36 have neither wind nor visibility, all empty bulletins; over 15,139,720 flights, the delays go from −128 to 4,352 min, and 7 times the same flight appears twice for one aircraft, each time cancelled and flown under another number (the caller sends the one that flies) |
 | 2026-12 | **The API in a Docker image that anyone can build from the public repository.** The `Dockerfile` (`python:3.12-slim`) installs the 21 packages of `requirements-api.txt` in their CPU builds, copies `src/` and `sql/`, and takes the bundle from a file of the GitHub Release `models-v1` (143 MB): the build stops if its SHA-256 is not the one written in the `Dockerfile`. The service runs as a user that is not root and cannot change the code or the models. `.dockerignore` excludes everything, then allows `requirements-api.txt`, the `.py` files of `src/` and the `.sql` files of `sql/`. `requirements.txt` includes `requirements-api.txt`, so each version is written once. At every push, a second CI job builds the image, starts it with `--network none` and compares its answers to the three example requests with the known ones, with the tolerances of `tests/test_api.py` (0.1 min, 0.002 in chance, 0.2 min for the next flight) | The dataset, the caches and the results (about 90 GB) are on one PC: without the models, nobody else could run the API. They are too large for git (196 MB), and the SHA-256 ties each version of the code to its models. `--network none` shows that the image holds everything the service needs. On Linux, `xgboost` brings a GPU library of 207 MB: the image takes `xgboost-cpu`, the same version without it, and PyTorch from its CPU index. **Public since then:** the trained models, two encoders of other projects (MiniLM, Apache 2.0; the ResNet18 of torchvision, BSD 3-Clause, trained on ImageNet), whose licences are in the archive, and the data of three validation flights. **Limits:** the image is built by each user, not published in a registry; the packages that the 21 ones need are not pinned, so a later build can differ; the demo is not in it |
 | 2026-12 | **The reasons of a prediction = the contributions of XGBoost (its SHAP values), added up in 8 groups of facts, in the answer of the API.** `src/explain/reasons.py` explains the chance of 15+ min late (model `late15`), half of the production average. Every input is in one group (previous flights, planned ground time, delays known at the origin, traffic, weather and radar at the origin, the same at the destination, date and time, airline and route); the groups and the base add up to the raw prediction. The strongest group comes first, with at most 3 facts that push the same way and weigh at least a fifth of its strongest one. The answer gives the chances of the two models and warns when they are more than 0.2 apart. `python -m src.explain.global_view` prints the same groups over the validation flights (`docs/results.md` §21) | XGBoost computes the contributions itself (`pred_contribs=True`): no package to add, `serving/` and the release `models-v1` unchanged, about 0.05 s more for a prediction of about 1.8 s. The fusion is not explained: on the 333,366 validation flights the correlation of the two chances is 0.965, they are more than 0.2 apart on 1.7 % of the flights and 6.9 % of the alerts, and XGBoost alone gives 95.7 % of the alerts of the average at the same threshold (0.295). **Choices:** the facts are written from the values XGBoost read, so what only the fusion reads (the temperature, the kind of precipitation) or what this model does not read (the destination, §23 row "x_dest") is never a reason; a source without data is one fact, "missing", because its empty inputs move the model too and would otherwise read as "no storm"; the facts of the answer and the reasons read the same row, so a fact has one value (read from two number types, 1 late departure of 40 was 2 % in one place and 3 % in the other); a previous flight that has landed shows its two delays, because the model weighs its departure delay more; the number of departures of the last 2 hours is in "traffic", because its contribution follows the hour of the day (correlation 0.89), not the known delays (0.22). **Limits:** a reason is what moved the model, not a proven cause; inputs that go together share their contributions; a few sentences stay surprising because the model works that way (20 on the 33,337 flights of §21: a previous flight that had left 1 to 18 min late and landed at least 15 min late still lowers the chance); "missing" can stand for a place (94 % of the flights without a destination radar image go to 13 airports outside the composite) |
+| 2026-12 | **The written explanation: our own text by default; on request an LLM words the reasons, and only them; one check for both.** `src/explain/briefing.py` writes the first sentence (the prediction) and the last one (the next flight), turns the reasons into a small fact sheet in plain words, and writes their sentences with a template. With `POST /predict?llm=true`, `src/explain/llm.py` asks `openai/gpt-oss-120b` (Groq) to word the same sheet: one call, strict JSON schema, temperature 0, low reasoning effort, 15 seconds, no second try. Its sentences are checked before they are shown; ours pass the same check in the tests and in the measures. A refused sentence, a missing key, a slow answer or any error gives our text and a note. **This changes step 5.2: the decoded weather texts are not given to the LLM** | A text with a wrong fact must never be shown, so the LLM is not trusted: it cannot add anything, only link the facts it receives. The template needs no key and no internet, so the tests, the CI and the Docker trial need neither. **Why the LLM writes only the reasons:** in a first version it wrote the whole text, and in 60 texts of 60 its first and last sentences were exactly ours. Groq no longer receives the flight number or a predicted number. **Why no decoded weather text:** it holds the temperature and the kind of precipitation (snow, freezing rain). The reasons explain XGBoost, which never read them: a text that names them would give a reason that the model did not have. **Why locked words:** looking only for the numbers would accept a true number on the wrong fact ("landed 4 min early" for "left 4 min early"), and a list of forbidden causes would always miss one. Here the words that hold a fact, and the name of the reason, are copied as they are, and every other word must be in the facts or in a short list. Whole sentences are not locked: the LLM could only stick them together. The first version still accepted a number moved to another flight (2,847 of 4,709 such mistakes): since then, only the words of the fact and a few links may stand between its locked parts. **Why our code gives the verb and the link:** the LLM wrote "the traffic also raise" and "also" for a reason that goes the other way, and no rule of its instruction prevented it; both are now in the sheet, and a wrong one is refused. **Choices:** 4 sentences at most, so 2 reasons next to the next flight, and one of each side when they go both ways (for 20 % of 12,000 validation flights, the only reason of the other side comes third); 2 facts at most for each reason; a previous flight that does not connect is told once, because this same fact raises the chance in one group and lowers it in another; a reason that tells only missing sources is "the missing weather data", because the model reacts to their absence; the numbers of the text are the rounded ones of the answer; the LLM is called after the lock of the predictor, so a slow answer blocks nobody; the key is given with `auth=`, because `requests` otherwise prefers the login of a `.netrc` file; `requests` was already in the image: no new package. **Measures** (validation, `docs/results.md` §22): 6,000 texts of the template of 6,000 pass, 47,443 mistakes of 47,443 are refused; the texts of the LLM are to be measured on 60 new flights. **Limits:** the check cannot judge the English; the free tier allows 100 calls a day |

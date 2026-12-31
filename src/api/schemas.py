@@ -195,11 +195,20 @@ class Reason(BaseModel):
 
 
 class Explanation(BaseModel):
-    """Why the chance of 15+ minutes late is high or low.
+    """Why the chance of 15+ minutes late is high or low: a short text, then the reasons behind it.
 
     The reasons explain XGBoost, half of the production average. The fusion, the other half, is not
     explained. A reason is what moved the model, not a proven cause of a delay.
     """
+    text: str = Field(
+        description="The prediction, its main reasons and the aircraft's next flight, in plain "
+                    "English. One more sentence is added when the two models disagree")
+    written_by: str = Field(
+        description="Who wrote the sentences of the reasons: 'template' = our code. With "
+                    "?llm=true, the name of the LLM when its sentences passed the check: they say "
+                    "nothing but the facts given to it. The other sentences are always ours")
+    note: str | None = Field(
+        description="Why the LLM was asked but not used, otherwise null")
     chance_xgboost: float = Field(description="The chance given by XGBoost alone: the reasons "
                                               "explain this one")
     chance_fusion: float = Field(description="The chance given by the fusion alone")

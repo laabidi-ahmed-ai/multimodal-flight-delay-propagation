@@ -6,7 +6,7 @@
 
 > - **It predicts**, 2 hours before departure: the delay, the chance of a delay of 15+ minutes, and the delay of the aircraft's next flight.
 > - **Test result** (1,181,748 flights of March–August 2026, scored once): mean absolute error (MAE) of 17.26 min, against 17.56 for XGBoost and 22.70 for a constant prediction; ROC-AUC 0.845. The gain over XGBoost is small (1.7 %).
-> - **Built:** the data pipeline, the models, a local replay demo, an API that predicts one flight and gives its reasons ([two Docker commands](#api), no data needed), and CI (linter, tests and a trial of the Docker image on GitHub at every push to `main`). **Still planned:** written explanations, a live mode and an online demo.
+> - **Built:** the data pipeline, the models, a local replay demo, an API that predicts one flight and explains it in a short text ([two Docker commands](#api), no data needed), and CI (linter, tests and a trial of the Docker image on GitHub at every push to `main`). **Still planned:** the explanations in the demo, a live mode and an online demo.
 
 **Team project, individual part.** AeroGuard is a multimodal AI project for safer, more efficient and more sustainable aviation, by team **CoreSix** (ESPRIT, Deep Learning — Multimodal). This repository is the flight-delay part, designed and built by **Ahmed Laabidi**: data pipeline, models, evaluation, demo and API.
 
@@ -121,7 +121,7 @@ flowchart LR
     F & XG --> A["Average of the two<br/>= production model"]
     A --> P["Saved predictions<br/>delay, chance of 15+ min,<br/>next flight's delay"]
     P --> U["Streamlit replay demo"]
-    A --> V["API: one flight"]
+    A --> V["API: one flight,<br/>its reasons in a short text"]
 ```
 
 **Data pipeline (medallion architecture)**
@@ -345,7 +345,7 @@ Pick a hub, a date of the test months (March–August 2026) and one of its fligh
 
 ### Planned (Phases 5–6)
 
-- **Explanations in the demo:** the reasons of each prediction, which the API already gives, and a short written text with checked numbers
+- **Explanations in the demo:** the reasons and the text of each prediction, which the API already gives
 - **Live mode:** today's weather and radar, for a flight entered by the user
 - **Map:** an aircraft's chain of flights, coloured by predicted delay
 - **Online version** with a public link
@@ -354,7 +354,7 @@ Pick a hub, a date of the test months (March–August 2026) and one of its fligh
 
 ## API
 
-It predicts one flight from the facts known 2 hours before departure, and gives the reasons of the prediction.
+It predicts one flight from the facts known 2 hours before departure, and explains the prediction: its reasons, and a short text made from them.
 
 ### Run it with Docker
 
@@ -365,9 +365,9 @@ docker build -t aeroguard-api .
 docker run --rm -p 8000:8000 aeroguard-api    # then open http://127.0.0.1:8000/docs
 ```
 
-The build downloads the frozen models (143 MB) from the release [models-v1](https://github.com/laabidi-ahmed-ai/multimodal-flight-delay-propagation/releases/tag/models-v1) and stops if their SHA-256 is not the expected one. The image takes about 3 GB on disk. The service is ready when its log says `Application startup complete`. It runs on the CPU and never calls the internet. Only the `/docs` page needs it: the browser loads its display files from there.
+The build downloads the frozen models (143 MB) from the release [models-v1](https://github.com/laabidi-ahmed-ai/multimodal-flight-delay-propagation/releases/tag/models-v1) and stops if their SHA-256 is not the expected one. The image takes about 3 GB on disk. The service is ready when its log says `Application startup complete`. It runs on the CPU and does not call the internet, unless the caller asks for a text written by an LLM ([below](#the-text-and-the-llm)). The `/docs` page needs it too: the browser loads its display files from there.
 
-At every push to `main`, the CI does the same trial on two machines, one with an Intel/AMD processor and one with an ARM processor (as in recent Macs): it builds this image, starts it without any network, sends the three example requests and compares the answers, and the first reason of each, with the known ones.
+At every push to `main`, the CI does the same trial on two machines, one with an Intel/AMD processor and one with an ARM processor (as in recent Macs): it builds this image, starts it without any network, sends the three example requests, compares the answers and the first reason of each with the known ones, and checks that each answer has its text.
 
 ### Run it without Docker
 
@@ -402,6 +402,9 @@ Its answer (2 of the 8 reasons and 3 of the 16 facts are shown):
   "missing": [],
   "ignored": [],
   "explanation": {
+    "text": "Seen 2 hours before departure, UA 374 from ORD to LAX has a 98 % chance of leaving 15 or more minutes late, with a typical delay of 140 min. The main reason is its aircraft: it is still on the ground for its previous flight, at least 120 min late. If its aircraft leaves LAX again within 4 hours, that next flight is expected to leave about 77 min late.",
+    "written_by": "template",
+    "note": null,
     "chance_xgboost": 0.9711,
     "chance_fusion": 0.9928,
     "warning": null,
@@ -439,11 +442,39 @@ Its answer (2 of the 8 reasons and 3 of the 16 facts are shown):
 This flight really left 102 minutes late.
 
 - **The request** holds raw facts: the schedule, the aircraft's earlier flights with their delays so far, five counts of flights at the two airports, METAR and TAF texts, radar images. Weather and radar are optional. What is later than `T_pred`, or cannot be read, is not used, and the answer says so (`ignored`).
-- **The reasons** (`explanation`) say which groups of facts raised or lowered the chance of leaving 15+ minutes late, strongest first. Each group comes with its strongest facts that push the same way, 3 at most. They explain XGBoost, half of the production average; the fusion, the other half, is not explained. A reason is what moved the model, not a proven cause of a delay.
+- **The text** says the prediction, its main reasons and the next flight in 2 to 4 sentences (one more when the two models disagree). More about it below.
+- **The reasons** (`reasons`) say which groups of facts raised or lowered the chance of leaving 15+ minutes late, strongest first. Each group comes with its strongest facts that push the same way, 3 at most. They explain XGBoost, half of the production average; the fusion, the other half, is not explained. A reason is what moved the model, not a proven cause of a delay.
 - **How to read a contribution:** it is in log-odds, so +0.7 doubles the odds of leaving late and −0.7 halves them. When the two models are more than 0.2 apart (1.7 % of the validation flights), the answer carries a `warning`. A source that was not there is called missing, never read as good weather. The groups that count most: [docs/results.md](docs/results.md) §21.
 - **A request that cannot be right gets a 422 error** saying which fact is wrong: for example, sent before `T_pred`, an origin that is not a hub, an impossible delay, a weather report of another airport or another time.
 - **The same rules as in training:** a request goes through the code that built the training table. On 200 validation flights, the 79 inputs computed by the service were identical to that table (the 5 others are the counts given by the caller), and the predictions differed from the saved ones by at most 0.03 min and 0.0002 in chance.
 - **Limits:** the caller provides every fact; nothing is downloaded. On the CPU of the author's PC, a prediction takes about 2 seconds and the service uses 1.3 GB of memory.
+
+### The text and the LLM
+
+The project's own code always writes the first sentence (the prediction) and the last one (the next flight). By default it also writes those in between, one for each main reason (`"written_by": "template"`): no key and no internet are needed. On request, an LLM words these reasons: `openai/gpt-oss-120b`, called through [Groq](https://console.groq.com/keys) with a key of your own. Copy `.env.example` to `.env`, write the key after `GROQ_API_KEY=` without quotes, then start the service with it and add `?llm=true`:
+
+```bash
+docker run --rm -p 8000:8000 --env-file .env aeroguard-api
+curl -s "http://127.0.0.1:8000/predict?llm=true" -H "Content-Type: application/json" -d @request.json
+```
+
+If the variable already exists on the computer, `-e GROQ_API_KEY` replaces `--env-file .env`. Git ignores `.env` and its copies (`.env.local` ...), and they cannot enter the Docker image.
+
+Without Docker, `.env` is not read. Give the key to the terminal that starts the service, in a way that does not leave it in the history of the commands:
+
+```powershell
+$env:GROQ_API_KEY = Read-Host "Groq key"        # PowerShell
+```
+
+```bash
+read -rs GROQ_API_KEY; export GROQ_API_KEY      # Bash: paste the key, then Enter (nothing is shown)
+```
+
+- **The LLM never predicts.** It receives the reasons and may only change the words that link their facts. The numbers of the answer are the same with and without it.
+- **What is sent to Groq:** the instruction, two invented examples, and one or two reasons with at most two facts each. No flight number, no predicted number, no weather report, no image.
+- **Its sentences are checked by code before they are shown.** The words that hold the meaning of a fact are locked ("left 4 min early"): the LLM must copy them. A sentence is refused if it holds any other number, a word that is neither in its facts nor in a short list of ordinary words (an invented cause, another airport), a wrong direction, a wrong link between two reasons ("also", "but"), or a fact told about another flight.
+- **When the LLM cannot be used** (no key, limit reached, no answer in 15 seconds, sentence refused, any error), the answer gives the project's own text, and `note` says why.
+- **Measured on validation flights:** all 6,000 texts of the project's own code pass the check, and the 47,443 mistakes put in them on purpose are all refused. How many texts of the LLM are accepted is still to be measured on 60 new flights. The project's own text stays the default. Details: [docs/results.md](docs/results.md) §22.
 
 ---
 
@@ -452,12 +483,11 @@ This flight really left 102 minutes late.
 **Used today**
 - **Data:** Python 3.12+, pandas, DuckDB (SQL), Parquet, pandera (data checks)
 - **Models:** XGBoost, scikit-learn (metrics), PyTorch, torchvision, sentence-transformers, MLflow (tracking)
-- **Explanations:** SHAP values, computed by XGBoost itself
+- **Explanations:** SHAP values, computed by XGBoost itself; a short text written by code; on request, an LLM (gpt-oss-120b through the Groq API) words its reasons, and code checks them
 - **API:** FastAPI, uvicorn, Docker
 - **Demo and code quality:** Streamlit, pytest, ruff, GitHub Actions (CI)
 
 **Planned**
-- **Written explanations:** LLM texts with checked numbers
 - **Online demo:** Hugging Face Spaces (hosting), pydeck (map)
 
 ---
@@ -472,6 +502,7 @@ multimodal-flight-delay-propagation/
 ├── pyproject.toml          # ruff and pytest settings
 ├── requirements-api.txt    # packages of the API, pinned versions
 ├── requirements.txt        # the same, and those of the rest of the project
+├── .env.example            # the two variables of the LLM, without a key
 ├── Dockerfile              # the API in a container
 ├── .dockerignore           # the only files the image may take from the repository
 ├── .github/workflows/      # CI: linter, tests that need no data, trial of the Docker image
@@ -483,10 +514,10 @@ multimodal-flight-delay-propagation/
 │   ├── transform/          # UTC conversion, cleaning, parsing, Silver and Gold tables
 │   ├── features/           # rotation, traffic, holidays, weather text, radar images
 │   ├── models/             # baselines, encoders, fusion, test scoring, error analysis
-│   ├── explain/            # reasons of a prediction: the inputs of XGBoost in 8 readable groups
+│   ├── explain/            # reasons of a prediction in 8 readable groups, the text, its check
 │   └── api/                # API: one flight -> its prediction
 ├── app/                    # Streamlit replay demo
-└── tests/                  # pytest: time, joins, leakage, metrics, models
+└── tests/                  # pytest: time, joins, leakage, metrics, models, API, texts
 ```
 
 ---
@@ -521,7 +552,7 @@ python -m venv .venv
 # Linux without a GPU: install the CPU build of PyTorch first (command in requirements-api.txt)
 pip install -r requirements.txt
 
-# 2. Check the code, no data needed (about 2 minutes)
+# 2. Check the code, no data needed (about 3 minutes)
 python -m pytest -m "not data"
 ```
 
@@ -552,7 +583,7 @@ Storage: about **49 GB** of raw data (46 GB of it radar crops), 3 GB for Silver 
 - [x] **Phase 2** — Bronze/Silver/Gold pipeline; data quality report; XGBoost baseline
 - [x] **Phase 3** — Text, image and rotation encoders
 - [x] **Phase 4** — Fusion models; ablation; every model frozen, then scored once on the test months; error analysis
-- [ ] **Phase 5** — Streamlit demo *(a first replay version exists)*; CI *(done)*; API for one flight, with its Docker image *(done)*; reasons of each prediction with SHAP values *(done, in the API)*; LLM explanations; reasons and text in the demo
+- [ ] **Phase 5** — Streamlit demo *(a first replay version exists)*; CI *(done)*; API for one flight, with its Docker image *(done)*; reasons of each prediction with SHAP values *(done, in the API)*; written explanations, by code or by a checked LLM *(done, in the API)*; reasons and text in the demo
 - [ ] **Phase 6** — Deployment; cloud architecture note; documentation; demo video; presentation
 
 **Possible extensions:** GNN on rotations; monthly retraining with champion/challenger evaluation; additional airports.

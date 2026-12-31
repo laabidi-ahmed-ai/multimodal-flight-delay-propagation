@@ -276,6 +276,13 @@ def test_a_tiny_change_of_the_radar_has_no_minus_sign(change, text):
     assert words["origin radar: change of the 40+ dBZ share in 2 hours"] == text
 
 
+@pytest.mark.parametrize(("dbz", "text"), [(-0.5, "0 dBZ"), (0, "0 dBZ"), (-0.6, "-1 dBZ"),
+                                           (48, "48 dBZ"), (-35, "none"), (np.nan, "unknown")])
+def test_a_weak_radar_echo_has_no_minus_sign(dbz, text):
+    words = words_of({"x_o_radar_max_dbz_near": dbz})
+    assert words["origin radar: strongest echo near the airport"] == text
+
+
 @pytest.mark.parametrize(("days", "text"), [
     (-7, "7 days away or more"), (-2, "in 2 days"), (-1, "in 1 day"), (0, "today"),
     (1, "1 day ago"), (3, "3 days ago"), (7, "7 days away or more")])

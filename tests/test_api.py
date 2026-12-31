@@ -1,9 +1,9 @@
 """Tests of the API (src/api/): one request -> the prediction of the production model.
 
-Hand-made requests and a tiny fake bundle (a few trees and neurons, stand-ins for MiniLM and
-ResNet18), so the CI runs them without data and without download. The tests marked data use the
+Hand-made requests and a tiny fake bundle (a few trees and neurons, stand-ins for MiniLM, ResNet18
+and Groq), so the CI runs them without data and without download. The tests marked data use the
 real bundle: the 79 inputs computed by the service must equal Gold, the predictions the saved
-validation ones, and the reasons of the examples must be the right ones.
+validation ones, and the reasons and the texts of the examples must be the right ones.
 """
 import base64
 import copy
@@ -21,6 +21,7 @@ import numpy as np
 import pandas as pd
 import pyarrow.parquet as pq
 import pytest
+import requests
 import torch
 from fastapi.testclient import TestClient
 from PIL import Image
@@ -29,7 +30,7 @@ from src.api import bundle, check_examples, examples, main, predictor, tables
 from src.api.features import model_inputs
 from src.api.schemas import PredictionRequest
 from src.api.tables import Reference, silver_tables
-from src.explain import reasons
+from src.explain import briefing, llm, reasons
 from src.ingest.utils import load_config
 from src.models import boosting, data, embed, fusion, production, rotation
 from src.models.tabular import TabularPrep
@@ -291,6 +292,133 @@ def test_the_answer_warns_when_the_two_models_are_far_apart(client, monkeypatch)
         explained = client.post("/predict", json=base_request()).json()["explanation"]
         assert (explained["chance_xgboost"], explained["chance_fusion"]) == (0.30, chance)
         assert (explained["warning"] is not None) == warned
+        assert explained["text"].endswith(briefing.DISAGREE) == warned
+
+
+# ---- the written explanation ---------------------------------------------------------------------
+
+@pytest.fixture(scope="module")
+def ready(client):
+    """What the service prepares for the hand-made request: the slow part of a prediction."""
+    return main.app.state.predictor.prepare(PredictionRequest.model_validate(base_request()))
+
+
+@pytest.fixture
+def explain(client, ready, monkeypatch):
+    """explain(address, *numbers of the three models) -> the answer, without preparing the request
+    again."""
+    service = main.app.state.predictor
+    monkeypatch.setattr(service, "prepare", lambda request: ready)
+
+    def ask(address: str = "/predict", minutes=20.0, chance=0.4, next_minutes=2.0) -> dict:
+        average = np.array([minutes, chance, next_minutes])
+        # other numbers for the two models: a text made from one of them would be wrong
+        apart = np.array([30.0, 0.07, 50.0])
+        monkeypatch.setattr(service, "scores", lambda inputs: {
+            "xgboost": average + apart, "fusion": average - apart, "average": average})
+        return client.post(address, json=base_request()).json()
+    return ask
+
+
+@pytest.fixture
+def groq(monkeypatch) -> list[dict]:
+    """A stand-in for Groq, which words the reasons it receives almost as we do. Returns the
+    calls."""
+    calls = []
+
+    def post(_address, **call):
+        calls.append(call)
+        sheet = json.loads(call["json"]["messages"][-1]["content"])
+        sentences = {name: text.replace("The main", "Then the main")
+                     for name, text in briefing.template(sheet, "watch").items()}
+        answer = requests.Response()
+        answer.status_code = 200
+        answer._content = json.dumps({"choices": [{"message": {
+            "content": json.dumps(sentences)}}]}).encode()
+        return answer
+
+    monkeypatch.setattr(requests, "post", post)
+    monkeypatch.setenv(llm.KEY_VARIABLE, "gsk_secret")
+    return calls
+
+
+OUR_FIRST = ("Seen 2 hours before departure, DL 1234 from ATL to MIA has a 40 % chance of leaving "
+             "15 or more minutes late, with a typical delay of 20 min. ")
+OUR_LAST = (" If its aircraft leaves MIA again within 4 hours, that next flight is expected to "
+            "leave about 2 min late.")
+
+
+def test_the_text_is_ours_and_nothing_is_sent_without_llm(explain, groq):
+    for address in ("/predict", "/predict?llm=false"):
+        explained = explain(address)["explanation"]
+        assert explained["text"].startswith(OUR_FIRST + "The main reason")
+        assert explained["text"].endswith(OUR_LAST)
+        assert (explained["written_by"], explained["note"]) == ("template", None)
+    assert groq == []
+
+
+def test_the_llm_changes_the_words_and_nothing_else(explain, groq):
+    ours, theirs = explain("/predict"), explain("/predict?llm=true")
+    assert len(groq) == 1
+    explained = theirs["explanation"]
+    assert (explained["written_by"], explained["note"]) == ("openai/gpt-oss-120b", None)
+    # the prediction and the next flight are ours, and Groq never sees them
+    assert explained["text"].startswith(OUR_FIRST + "Then the main reason")
+    assert explained["text"].endswith(OUR_LAST)
+    sent = json.loads(groq[0]["json"]["messages"][-1]["content"])
+    assert list(sent) == ["reason 1", "reason 2"] and "1234" not in json.dumps(groq[0]["json"])
+    for field in ("text", "written_by"):
+        del ours["explanation"][field], explained[field]
+    assert ours == theirs
+
+
+def test_without_a_key_the_answer_says_that_the_llm_was_not_used(explain):
+    explained = explain("/predict?llm=true")["explanation"]
+    assert explained["written_by"] == "template" and "GROQ_API_KEY is empty" in explained["note"]
+
+
+def test_an_error_of_the_llm_part_never_breaks_a_prediction(explain, groq, monkeypatch):
+    """Even a mistake in our own code there: the text is optional, the prediction is not."""
+    monkeypatch.setattr(llm, "question", lambda sheet, model: {}["a private detail"])
+    ours, theirs = explain("/predict"), explain("/predict?llm=true")
+    assert theirs["explanation"].pop("note") == "The LLM was not used: unexpected KeyError."
+    assert ours["explanation"].pop("note") is None and theirs == ours and groq == []
+
+
+def test_a_slow_llm_does_not_block_the_other_predictions(explain, monkeypatch):
+    seen = []
+
+    def write(sheet, risk):
+        # another request is answered while this one waits for its text
+        seen.extend([main.app.state.predictor.lock.locked(), explain()["risk"]])
+        return briefing.template(sheet, risk), "a slow model", None
+
+    monkeypatch.setattr(llm, "write", write)
+    assert explain("/predict?llm=true")["explanation"]["written_by"] == "a slow model"
+    assert seen == [False, "alert"]
+
+
+def test_the_text_and_the_answer_show_the_same_numbers(explain):
+    """The text is made from the rounded numbers: 15.46 is 15.5 in the answer, so 16 in the text."""
+    answer = explain(minutes=15.46, next_minutes=-0.04)
+    assert (answer["expected_delay_min"], answer["next_flight_delay_min"]) == (15.5, 0.0)
+    text = answer["explanation"]["text"]
+    assert ", with a typical delay of 16 min. " in text
+    assert text.endswith("that next flight is expected to leave on time.")
+
+
+@pytest.mark.parametrize(("chance", "shown", "words"), [
+    (0.99999, 0.9999, "an over 99.9 % chance"), (0.00001, 0.0001, "an under 0.1 % chance")])
+def test_a_chance_is_never_certain(client, ready, monkeypatch, chance, shown, words):
+    """Rounded to 4 decimals, these are 1 and 0. The three chances of the answer follow the rule."""
+    service = main.app.state.predictor
+    monkeypatch.setattr(service, "prepare", lambda request: ready)
+    monkeypatch.setattr(service, "scores", lambda inputs: dict.fromkeys(
+        ("xgboost", "fusion", "average"), np.array([20.0, chance, 2.0])))
+    answer = client.post("/predict", json=base_request()).json()
+    explained = answer["explanation"]
+    assert answer["chance_late_15_min"] == shown and words in explained["text"]
+    assert explained["chance_xgboost"] == explained["chance_fusion"] == shown
 
 
 def test_every_source_reaches_the_network(client):
@@ -689,9 +817,14 @@ def test_the_check_of_a_running_api_finds_an_answer_too_far(client, monkeypatch)
         monkeypatch.setattr(check_examples, "FIRST_REASON", {"storm": first or right})
         check_examples.main()
 
-    monkeypatch.setattr(check_examples, "ask", ask)
-    monkeypatch.setattr("sys.argv", ["check_examples"])
     answer = client.post("/predict", json=base_request()).json()
+    monkeypatch.setattr("sys.argv", ["check_examples"])
+    for explained in ({"text": ""}, {"written_by": "an LLM"}):
+        wrong = {**answer, "explanation": {**answer["explanation"], **explained}}
+        monkeypatch.setattr(check_examples, "ask", lambda *_, wrong=wrong: wrong)
+        with pytest.raises(SystemExit, match="storm: the text is"):
+            check({}, check_examples.first_reason(answer))
+    monkeypatch.setattr(check_examples, "ask", ask)
     known = {field: answer[field] for field in check_examples.TOLERANCE}
     right = check_examples.first_reason(answer)
     other = "lowers" if right[1] == "raises" else "raises"
@@ -764,11 +897,47 @@ def test_validation_flights_match_gold_and_the_saved_predictions(real, group):
             assert next_minutes == pytest.approx(want["pred_next_delay"], abs=NEAR_NEXT), key
 
 
-@pytest.mark.data
-def test_the_reasons_of_the_examples(real):
-    answers = {name: real[1].predict(PredictionRequest.model_validate(bundle.read_json(
+@pytest.fixture(scope="module")
+def answers(real) -> dict[str, dict]:
+    """{example: the explanation in the answer of the real service}."""
+    return {name: real[1].predict(PredictionRequest.model_validate(bundle.read_json(
         REAL_BUNDLE / "examples" / f"{name}.json")["request"])).model_dump()["explanation"]
         for name in examples.EXAMPLES}
+
+
+# The first one is the style that was asked for
+EXAMPLE_TEXTS = {
+    "alert":
+        "Seen 2 hours before departure, UA 374 from ORD to LAX has a 98 % chance of leaving 15 or "
+        "more minutes late, with a typical delay of 140 min. The main reason is its aircraft: it "
+        "is still on the ground for its previous flight, at least 120 min late. If its aircraft "
+        "leaves LAX again within 4 hours, that next flight is expected to leave about 77 min late.",
+    "calm":
+        "Seen 2 hours before departure, DL 371 from ATL to LGA has a 5 % chance of leaving 15 or "
+        "more minutes late, with a typical departure 3 min early. The main reason is its aircraft: "
+        "its previous flight has already landed, 33 min early, after it left 3 min early. The "
+        "delays already known at ATL also lower the chance, with 4 % of the 84 departures planned "
+        "in the last 2 hours already 15 or more minutes late. If its aircraft leaves LGA again "
+        "within 4 hours, that next flight is expected to leave about 3 min early.",
+    "no_radar_no_taf":
+        "Seen 2 hours before departure, DL 2283 from ATL to VPS has an 8 % chance of leaving 15 or "
+        "more minutes late, with a typical departure 5 min early. The main reason is its aircraft: "
+        "it is in the air on its previous flight, which left 10 min early. The airline and route "
+        "also lower the chance: it is operated by DL, and planned to take 76 min. If its aircraft "
+        "leaves VPS again within 4 hours, that next flight is expected to leave about 3 min "
+        "early."}
+
+
+@pytest.mark.data
+@pytest.mark.parametrize("name", EXAMPLE_TEXTS)
+def test_the_texts_of_the_examples(answers, name):
+    explained = answers[name]
+    assert explained["text"] == EXAMPLE_TEXTS[name]
+    assert (explained["written_by"], explained["note"]) == ("template", None)
+
+
+@pytest.mark.data
+def test_the_reasons_of_the_examples(answers):
     for explained in answers.values():
         assert_explains_xgboost(explained)
         assert explained["warning"] is None

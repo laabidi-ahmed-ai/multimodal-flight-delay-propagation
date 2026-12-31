@@ -5,7 +5,10 @@
 #     docker build -t aeroguard-api .
 #     docker run --rm -p 8000:8000 aeroguard-api      (then open http://127.0.0.1:8000/docs)
 #
-# The build downloads the packages and the models; the container itself needs no internet.
+# The build downloads the packages and the models; the container itself needs no internet. Only
+# POST /predict?llm=true calls it, with the key of a file that never enters the image:
+#
+#     docker run --rm -p 8000:8000 --env-file .env aeroguard-api      (see .env.example)
 
 # ---- the models: one file of the GitHub Release models-v1 ----------------------------------------
 FROM python:3.12-slim AS models

@@ -3,8 +3,9 @@
 Model results, in the order they are produced. **So far: Phases 2 and 3, Phase 4
 parts 1–4, and the explanations of Phase 5: validation numbers for every choice (+ the summer
 window inside the training period for the weather encoders), then the frozen models scored once on
-the test months (§19), where the production model fails on them (§20), and which facts move the
-predicted chance (§21, validation).**
+the test months (§19), where the production model fails on them (§20), which facts move the
+predicted chance (§21, validation), and whether the written explanations can be trusted (§22,
+validation).**
 Validation = January–February 2026: 59 days, 333,366 departures from the 10 hubs (`label_ok`
 rows: not cancelled, not diverted), 21.4 % of them late by 15 min or more. Test = March–August
 2026: 184 days, 1,181,748 departures, 26.7 % late; opened once on 2026-12-01, after every model
@@ -1474,6 +1475,76 @@ the two were compared on the 333,366 validation flights, with their saved predic
   validation flights without a radar image of the destination go to 13 airports outside the radar
   composite (Honolulu, San Juan, Anchorage and others). The answer says "missing", never "no
   storm".
+
+### 22. Can the written explanations be trusted?
+
+**Main result.** An LLM may write only the sentences about the reasons, and a check by code reads
+them before they are shown. This check refused each of the 47,443 mistakes put on purpose in good
+texts, and all 6,000 texts of our own code pass it. How many texts of the LLM pass is **to be
+measured** (measure 3). Our own text stays the default.
+
+**How it works.** The answer of the API carries a short text. Our code always writes the first
+sentence (the prediction) and the last one (the next flight). In between, each main reason gets one
+sentence, from our code or, when the caller asks, from an LLM (`src/explain/llm.py`:
+`openai/gpt-oss-120b`, called through Groq). Both receive the same small fact sheet
+(`src/explain/briefing.py`), which holds the reasons and nothing else. In the sheet, the words that
+hold the meaning are locked: "it is in the air on its [previous flight], which [left 4 min early]".
+The name of the reason and its direction ("[raises] the chance") are locked too, and our code chooses
+the form of the verb. The check takes the locked words out of a sentence. It refuses the sentence when
+one of them is missing, or when what is left holds a number or a word that is neither in these facts
+nor in a short list of ordinary words. It also refuses a fact told about another flight, and a wrong
+link with the reason before: "also" when they go opposite ways, "but" when they go the same way.
+
+**Why the LLM writes only the reasons.** In a first version it wrote the whole text: 52 of 60 texts
+were accepted. In all 60, its first and last sentences were exactly ours. So it added nothing there,
+while Groq received the flight number and the predicted numbers, and the check had to read them again.
+
+**How it was measured.** On validation flights with a fixed seed, from the saved predictions of the
+production model and the reasons of its XGBoost half. Nothing is trained and no test month is read.
+Two commands: `python -m src.explain.text_quality` (measures 1 and 2, about 1 minute), and the same
+with `--llm final` (measure 3). Only the sentences about the reasons are measured. The answers of the
+LLM are saved, so a flight is not asked twice with the same model and the same instruction.
+
+**1. Our own text.** 6,000 random flights: all 6,000 texts pass the check.
+
+**2. The check.** One mistake is put in each of these 6,000 good texts, one kind at a time. Some
+texts cannot have every kind: with a single reason, there is no other reason to take a number from.
+
+| Mistake | Texts | Refused by the check of the first version (%) | Refused now (%) |
+|---|---|---|---|
+| a changed digit in a number | 5,839 | 100 | 100 |
+| a number taken from another reason | 3,948 | 100 | 100 |
+| a number taken from the same reason | 3,973 | 100 | 100 |
+| a number moved to another flight | 4,709 | 40 | 100 |
+| "early" and "late" swapped | 4,558 | 100 | 100 |
+| "raises" and "lowers" swapped | 5,747 | 100 | 100 |
+| a verb in the wrong form ("the delays raises") | 5,747 | 0 | 100 |
+| "also" for a reason that goes the other way | 3,605 | 0 | 100 |
+| "but" for a reason that goes the same way | 3,317 | 0 | 100 |
+| an invented cause (crew shortage, snow, strike ...) | 6,000 | 100 | 100 |
+
+A locked fact that changes by one sign is not recognised any more, which explains most of these
+numbers. They show that the code has no hole for these mistakes, not that every mistake is foreseen.
+Four lines were added because the first version let such sentences pass:
+
+- "It is in the air on its previous flight, and this flight left 45 min late." Now, between two
+  locked parts of a fact, only the words of this fact and a few links may stand, and a sentence
+  cannot use the word "flight" more often than its facts do.
+- "The main reason is its aircraft, which lowers the chance ... The delays already known at PHX also
+  raise the chance ..." The LLM really wrote this while its instruction was being tuned. Now our code
+  chooses the link ("also" or "on the other hand"), and a wrong one is refused both ways.
+- "The traffic also raise the chance." This is bad English, not a false fact. The verb is copied now.
+
+**3. The LLM.** To be measured on 60 new flights: 20 low, 20 watch and 20 alert, none of the 86
+already asked. 20 other flights served to write its instruction.
+
+**Limits**
+
+- The check cannot judge the English, and it would accept a wrong link made of ordinary words only,
+  such as "because of this" between two reasons.
+- Validation is winter: few of these texts speak of a storm. Tests on hand-made flights cover the
+  phrases about storms.
+- The text explains what moved the model, not the proven cause of a delay (§21).
 
 ---
 

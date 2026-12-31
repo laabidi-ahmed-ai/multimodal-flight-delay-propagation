@@ -217,12 +217,12 @@ def radar_lines(v: dict, _moment: str) -> list[tuple]:
     if pd.isna(v["share_ge40"]):
         return [("newest image", MISSING, *v)]
     echo = "none" if v["max_dbz_near"] == NO_ECHO_DBZ else "{:.0f} dBZ"
-    change = round(v["trend_ge40"], 2) + 0.0                      # + 0.0: never "-0.00 points"
+    strongest = round(v["max_dbz_near"], 0) + 0.0                 # + 0.0: never "-0 dBZ" ...
+    change = round(v["trend_ge40"], 2) + 0.0                      # ... or "-0.00 points"
     return [
         ("share of the crop at 40+ dBZ", f"{v['share_ge40']:.2f} %", "share_ge40"),
         ("share of the crop at 20+ dBZ", f"{v['share_ge20']:.2f} %", "share_ge20"),
-        ("strongest echo near the airport", words(v["max_dbz_near"], echo, "unknown"),
-         "max_dbz_near"),
+        ("strongest echo near the airport", words(strongest, echo, "unknown"), "max_dbz_near"),
         ("change of the 40+ dBZ share in 2 hours",
          words(change, "{:+.2f} points", "unknown (the oldest image is missing)"), "trend_ge40"),
         ("images", f"{v['n_frames']:.0f} of 3", "n_frames")]
